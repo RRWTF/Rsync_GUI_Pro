@@ -37,7 +37,7 @@ python3 rsync_gui_pro.py
 bash install_rsync_gui_pro.sh
 ```
 
-安装脚本、Python 文件和图标应放在同一目录。安装脚本不安装系统依赖。
+请保留源码目录结构，将安装脚本、`rsync_gui_pro.py`、`rsync_gui/` 目录和图标放在一起。安装脚本不安装系统依赖。
 
 ## 使用
 
@@ -71,11 +71,11 @@ bash install_rsync_gui_pro.sh
 
 默认文件位置如下；配置和日志目录分别支持 `XDG_CONFIG_HOME`、`XDG_STATE_HOME`。
 
-| 内容 | 默认路径 |
-|---|---|
-| 任务配置 | `~/.config/rsync-gui/profiles.json` |
-| 历史日志 | `~/.local/state/rsync-gui/logs/` |
-| 安装目录 | `~/.local/share/rsync-gui-pro/` |
+| 内容         | 默认路径                                            |
+| ------------ | --------------------------------------------------- |
+| 任务配置     | `~/.config/rsync-gui/profiles.json`                 |
+| 历史日志     | `~/.local/state/rsync-gui/logs/`                    |
+| 安装目录     | `~/.local/share/rsync-gui-pro/`                     |
 | 菜单快捷方式 | `~/.local/share/applications/rsync-gui-pro.desktop` |
 
 任务配置和历史日志创建权限为 `0600`。重新运行安装脚本可更新程序；替换源码目录中的 `rsync-gui-pro.png` 后重新安装可更换图标。
@@ -89,7 +89,11 @@ rm -rf ~/.local/share/rsync-gui-pro
 
 上述命令保留任务配置和历史日志。
 
-## 测试
+## 项目结构与测试
+
+- `rsync_gui_pro.py` 是启动入口，`rsync_gui/app.py` 管理主窗口状态和操作流程，`layout.py` 构建界面。
+- `profiles.py` 读写任务配置，`ssh.py` 读取 SSH 别名和构造连接参数，`commands.py` 校验任务并构造 rsync 命令。
+- `runner.py` 执行命令、管理进程和临时清单，`diff.py` 解析差异及检查勾选路径，`reports.py` 处理历史日志和 CSV 导出。
 
 在 Linux 图形桌面运行：
 

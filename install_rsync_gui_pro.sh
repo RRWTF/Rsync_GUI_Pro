@@ -6,8 +6,8 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 TARGET="${HOME}/.local/share/rsync-gui-pro"
 APPS="${HOME}/.local/share/applications"
 
-if [[ ! -f "${HERE}/rsync_gui_pro.py" ]]; then
-  echo "未找到 rsync_gui_pro.py；请把安装脚本与 Python 文件放在同一目录。" >&2
+if [[ ! -f "${HERE}/rsync_gui_pro.py" || ! -f "${HERE}/rsync_gui/__init__.py" ]]; then
+  echo "程序源码不完整；请把启动脚本和 rsync_gui 目录与安装脚本放在一起。" >&2
   exit 1
 fi
 for bin in python3 rsync ssh; do
@@ -20,8 +20,13 @@ if ! python3 -c 'import tkinter' >/dev/null 2>&1; then
   echo "缺少 Python Tkinter。Ubuntu 请安装：sudo apt install python3-tk" >&2
   exit 1
 fi
-mkdir -p "$TARGET" "$APPS"
+if ! (cd "$HERE" && python3 -B -c 'import rsync_gui_pro'); then
+  echo "无法加载程序模块，请确认源码完整后重新安装。" >&2
+  exit 1
+fi
+mkdir -p "$TARGET/rsync_gui" "$APPS"
 install -m 0755 "${HERE}/rsync_gui_pro.py" "${TARGET}/rsync_gui_pro.py"
+install -m 0644 "${HERE}"/rsync_gui/*.py "${TARGET}/rsync_gui/"
 if [[ -f "${HERE}/rsync-gui-pro.png" ]]; then
   install -m 0644 "${HERE}/rsync-gui-pro.png" "${TARGET}/rsync-gui-pro.png"
 fi
