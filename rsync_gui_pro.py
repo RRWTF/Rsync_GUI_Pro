@@ -9,6 +9,7 @@ from __future__ import annotations
 import codecs
 import csv
 import datetime as dt
+import glob
 import json
 import os
 import queue
@@ -40,7 +41,7 @@ DEFAULT_EXCLUDES = '\n'.join([
 ])
 DEFAULT_PROFILE = {
     'direction': 'upload', 'host': '', 'user': '', 'port': '22',
-    'key_file': '', 'local_dir': '', 'remote_dir': '',
+    'key_file': '', 'jump_host': '', 'local_dir': '', 'remote_dir': '',
     'use_delete': False, 'compare_mode': 'quick', 'excludes': DEFAULT_EXCLUDES,
 }
 STATUS_ALL = ('全部', '新增', '更新', '删除', '目录', '属性', '其他')
@@ -49,10 +50,49 @@ COMPARE_LABELS = {
     'checksum': '精确（Checksum）',
 }
 COMPARE_VALUES = {label: mode for mode, label in COMPARE_LABELS.items()}
+SSH_HOST = r'[A-Za-z0-9_][A-Za-z0-9_.-]*'
+SSH_USER = r'[A-Za-z_][A-Za-z0-9_.-]*'
+SSH_PORT = r'[0-9]{1,5}'
 
 
 def get_patterns(value: str) -> list[str]:
     return [s.strip() for s in value.splitlines() if s.strip() and not s.lstrip().startswith('#')]
+
+
+def _read_ssh_aliases(config: Path) -> list[str]:
+    # 只收集可选别名。连接时由 OpenSSH 处理 Host、Match 和各选项的优先级。
+    aliases = set()
+    visited = set()
+    pending = [config]
+    while pending:
+        path = pending.pop()
+        try:
+            path = path.resolve()
+            if path in visited or not path.is_file():
+                continue
+            visited.add(path)
+            lines = path.read_text(encoding='utf-8', errors='replace').splitlines()
+        except (OSError, RuntimeError):
+            continue
+        for line in lines:
+            directive = re.match(r'^\s*(host|include)(?:\s*=\s*|\s+)(.*)$', line, re.I)
+            if not directive:
+                continue
+            try:
+                args = shlex.split(directive[2], comments=True)
+            except ValueError:
+                continue
+            if directive[1].lower() == 'host':
+                aliases.update(arg for arg in args if re.fullmatch(SSH_HOST, arg))
+            else:
+                for arg in args:
+                    try:
+                        # 用户配置中的相对 Include 路径以 ~/.ssh 为基准，嵌套文件也一样。
+                        pattern = config.parent / Path(arg).expanduser()
+                        pending.extend(Path(name) for name in glob.iglob(str(pattern)))
+                    except (OSError, RuntimeError):
+                        continue
+    return sorted(aliases, key=lambda name: (name.casefold(), name))
 
 
 def sanitized_profile(data: object) -> dict:
@@ -121,15 +161,24 @@ def validate_profile(p: dict, password: str = '') -> dict:
     """Validate before invoking external commands, especially rsync remote syntax."""
     p = sanitized_profile(p)
     host, user, port = p['host'].strip(), p['user'].strip(), p['port'].strip()
+    jump_host = p['jump_host'].strip()
     local, remote = p['local_dir'].strip(), p['remote_dir'].strip()
-    if not host or not user or not local or not remote:
-        raise ValueError('请填写服务器地址、用户名、本地目录和远程目录。')
-    if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9.-]*', host):
-        raise ValueError('服务器地址只支持 IPv4 或普通域名（不能包含空格、冒号或特殊字符）。')
-    if not re.fullmatch(r'[A-Za-z_][A-Za-z0-9_.-]*', user):
+    if not host or not local or not remote:
+        raise ValueError('请填写服务器地址或 SSH 别名，以及本地目录和远程目录。')
+    if not re.fullmatch(SSH_HOST, host):
+        raise ValueError('服务器地址只支持 IPv4、域名或 SSH 别名。')
+    if user and not re.fullmatch(SSH_USER, user):
         raise ValueError('用户名包含不支持的字符。')
-    if not port.isdigit() or not 1 <= int(port) <= 65535:
+    if port and (not re.fullmatch(SSH_PORT, port) or not 1 <= int(port) <= 65535):
         raise ValueError('SSH 端口必须是 1～65535 的整数。')
+    if jump_host:
+        hops = [hop.strip() for hop in jump_host.split(',')]
+        # OpenSSH 用跳板地址生成代理命令，因此只接受纯连接参数。
+        for hop in hops:
+            match = re.fullmatch(rf'(?:{SSH_USER}@)?{SSH_HOST}(?::({SSH_PORT}))?', hop)
+            if not match or (match[1] and not 1 <= int(match[1]) <= 65535):
+                raise ValueError('跳板机格式为 [用户@]主机[:端口]，多台用逗号分隔。')
+        jump_host = ','.join(hops)
     if not remote.startswith('/') or remote == '/' or not re.fullmatch(r'/[A-Za-z0-9_./-]+', remote):
         raise ValueError('远程目录必须是非根目录的绝对路径，只支持字母、数字、下划线、点、- 和 /。')
     if '..' in Path(remote).parts or Path(os.path.normpath(remote)) == Path('/'):
@@ -143,22 +192,33 @@ def validate_profile(p: dict, password: str = '') -> dict:
         key = Path(keyfile).expanduser()
         if not key.is_file():
             raise ValueError(f'SSH 私钥文件不存在：{key}')
-        p['key_file'] = str(key)
+        keyfile = str(key)
     if not shutil.which('rsync') or not shutil.which('ssh'):
         raise ValueError('缺少 rsync 或 ssh。安装：sudo apt install rsync openssh-client')
     if password and not shutil.which('sshpass'):
         raise ValueError('密码登录需要 sshpass：sudo apt install sshpass；或留空使用 SSH 密钥。')
-    p.update(host=host, user=user, port=port, local_dir=local.rstrip('/') + '/', remote_dir=remote.rstrip('/') + '/')
+    p.update(host=host, user=user, port=port, key_file=keyfile, jump_host=jump_host,
+             local_dir=local.rstrip('/') + '/', remote_dir=remote.rstrip('/') + '/')
     return p
 
 
 def ssh_argv(p: dict, password: str) -> list[str]:
-    ssh = ['ssh', '-p', p['port'], '-o', 'ConnectTimeout=10',
+    # rsync 需要无终端的协议流，并通过 SSH 提供自己的远程命令。
+    ssh = ['ssh', '-T', '-o', 'RemoteCommand=none', '-o', 'ConnectTimeout=10',
            '-o', 'ServerAliveInterval=15', '-o', 'ServerAliveCountMax=3']
     ssh.extend(['-o', 'BatchMode=no' if password else 'BatchMode=yes'])
+    if p['port']:
+        ssh.extend(['-p', p['port']])
+    if p['jump_host']:
+        ssh.extend(['-J', p['jump_host']])
     if p['key_file']:
         ssh.extend(['-i', p['key_file']])
     return (['sshpass', '-e'] if password else []) + ssh
+
+
+def _ssh_destination(host: str, user: str) -> str:
+    # 不传 user@ 前缀，OpenSSH 才能使用该别名配置的 User。
+    return f'{user}@{host}' if user else host
 
 
 def build_rsync(p: dict, password: str, dry_run: bool) -> tuple[list[str], dict[str, str]]:
@@ -175,7 +235,7 @@ def build_rsync(p: dict, password: str, dry_run: bool) -> tuple[list[str], dict[
     if p['use_delete']:
         cmd.append('--delete')
     cmd.extend('--exclude=' + pat for pat in get_patterns(p['excludes']))
-    remote = f"{p['user']}@{p['host']}:{p['remote_dir']}"
+    remote = f"{_ssh_destination(p['host'], p['user'])}:{p['remote_dir']}"
     if p['direction'] == 'upload':
         cmd.extend([p['local_dir'], remote])
     else:
@@ -189,8 +249,8 @@ def build_rsync(p: dict, password: str, dry_run: bool) -> tuple[list[str], dict[
 def build_remote_mkdir(p: dict, password: str) -> list[str]:
     """Only executed for real uploads after explicit confirmation."""
     p = validate_profile(p, password)
-    return ssh_argv(p, password) + [f"{p['user']}@{p['host']}",
-                                         'mkdir -p -- ' + shlex.quote(p['remote_dir'].rstrip('/'))]
+    return ssh_argv(p, password) + [_ssh_destination(p['host'], p['user']),
+                                    'mkdir -p -- ' + shlex.quote(p['remote_dir'].rstrip('/'))]
 
 
 def parse_diff(line: str) -> dict | None:
@@ -269,7 +329,7 @@ def build_selective_rsync(p: dict, password: str, filelist: Path,
     else:
         cmd.append('--info=progress2')
     cmd.extend('--exclude=' + pat for pat in get_patterns(p['excludes']))
-    remote = f"{p['user']}@{p['host']}:{p['remote_dir']}"
+    remote = f"{_ssh_destination(p['host'], p['user'])}:{p['remote_dir']}"
     cmd.extend([p['local_dir'], remote] if p['direction'] == 'upload' else [remote, p['local_dir']])
     env = os.environ.copy()
     if password:
@@ -356,6 +416,7 @@ class SyncApp(tk.Tk):
             'direction': tk.StringVar(value='upload'),
             'host': tk.StringVar(), 'user': tk.StringVar(),
             'port': tk.StringVar(value='22'), 'key_file': tk.StringVar(),
+            'jump_host': tk.StringVar(),
             'local_dir': tk.StringVar(),
             'remote_dir': tk.StringVar(),
             'use_delete': tk.BooleanVar(value=False),
@@ -572,7 +633,12 @@ class SyncApp(tk.Tk):
         conn.pack(fill='x', pady=(0, 8))
         for c in (1, 3):
             conn.columnconfigure(c, weight=1)
-        self._field(conn, 'IP / 域名', 'host', 0, 0)
+        ttk.Label(conn, text='服务器 / SSH 别名').grid(row=0, column=0, sticky='w', padx=4, pady=3)
+        self.host_combo = ttk.Combobox(conn, textvariable=self.vars['host'],
+                                       postcommand=self._refresh_ssh_aliases)
+        self.host_combo.grid(row=0, column=1, sticky='ew', padx=4)
+        self.host_combo.bind('<<ComboboxSelected>>', self._choose_ssh_alias)
+        self.config_widgets.append(self.host_combo)
         self._field(conn, 'SSH 用户', 'user', 0, 2)
         self._field(conn, 'SSH 端口', 'port', 1, 0)
         ttk.Label(conn, text='密码（不保存）').grid(row=1, column=2,
@@ -588,8 +654,11 @@ class SyncApp(tk.Tk):
         key_btn = ttk.Button(conn, text='选择私钥', command=self._browse_key)
         key_btn.grid(row=2, column=3, sticky='w', padx=4)
         self.config_widgets.append(key_btn)
-        ttk.Label(conn, text='推荐 SSH 密钥；密码只用于本次运行，不写入任务文件。',
-                  foreground='#666').grid(row=3, column=0, columnspan=4,
+        self._field(conn, '跳板机（可选）', 'jump_host', 3, 0)
+        ttk.Label(conn, text='例如 jump 或 ops@bastion:2222，多台用逗号分隔。',
+                  foreground='#666').grid(row=3, column=2, columnspan=2, sticky='w', padx=4)
+        ttk.Label(conn, text='可从下拉框选择 ~/.ssh/config 的别名。用户、端口、私钥和跳板机留空时继承 SSH 配置。',
+                  foreground='#666').grid(row=4, column=0, columnspan=4,
                                            sticky='w', padx=4)
 
         paths = ttk.LabelFrame(settings_body, text='本地 / 远程目录', padding=8)
@@ -642,6 +711,15 @@ class SyncApp(tk.Tk):
         else:
             self.status.set('已选择快速比较：根据文件大小和修改时间判断是否传输。')
 
+    def _refresh_ssh_aliases(self):
+        self.host_combo.configure(values=_read_ssh_aliases(Path.home() / '.ssh' / 'config'))
+
+    def _choose_ssh_alias(self, _event=None):
+        # 切换到别名时清除旧连接的覆盖项，避免沿用原任务的用户、端口或凭据。
+        for field in ('user', 'port', 'key_file', 'jump_host'):
+            self.vars[field].set('')
+        self.password.set('')
+
     def _show_settings(self):
         self.tabs.select(self.settings_tab)
 
@@ -652,8 +730,11 @@ class SyncApp(tk.Tk):
     def _update_route_summary(self):
         p = self._settings()
         host = p['host'].strip() or '未设置主机'
-        user = p['user'].strip() or '未设置用户'
-        port = p['port'].strip() or '?'
+        endpoint = _ssh_destination(host, p['user'].strip())
+        if port := p['port'].strip():
+            endpoint += f':{port}'
+        if jump_host := p['jump_host'].strip():
+            endpoint += f'（经 {jump_host}）'
         local = p['local_dir'].strip() or '（未设置）'
         remote = p['remote_dir'].strip() or '（未设置）'
         direction = p['direction']
@@ -663,7 +744,7 @@ class SyncApp(tk.Tk):
         compare_text = ('精确比较（Checksum）' if p['compare_mode'] == 'checksum'
                         else '快速比较（时间戳）')
         self.route_summary.set(
-            f'{user}@{host}:{port}   ·   排除 {count} 条规则   ·   {safeguard}   ·   {compare_text}\n'
+            f'{endpoint}   ·   排除 {count} 条规则   ·   {safeguard}   ·   {compare_text}\n'
             f'{"上传" if direction == "upload" else "下载"}：{source}  →  {target}'
         )
         self.route_label.configure(foreground='#b91c1c' if p['use_delete'] else '#334155')

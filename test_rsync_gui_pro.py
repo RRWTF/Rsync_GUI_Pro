@@ -2,6 +2,7 @@
 """Regression tests; run: xvfb-run -a python3 -m unittest -v test_rsync_gui_pro.py"""
 import json
 import os
+import shlex
 import stat
 import subprocess
 import tempfile
@@ -35,6 +36,47 @@ class CoreTests(unittest.TestCase):
         self.assertEqual(cmd[-1], 'robot@server.example.com:/tmp/project/')
         self.assertIn('BatchMode=yes', cmd[cmd.index('-e')+1])
         self.assertNotIn('SSHPASS', env)
+
+    def test_jump_route_shared_by_transfers_and_mkdir(self):
+        p = {**self.profile, 'jump_host': 'gateway, ops@bastion.example.com:2201'}
+        full, _ = g.build_rsync(p, '', True)
+        selective, _ = g.build_selective_rsync(p, '', self.src / 'list')
+        mkdir = g.build_remote_mkdir(p, '')
+        transport = shlex.split(full[full.index('-e') + 1])
+        self.assertEqual(transport[transport.index('-J') + 1], 'gateway,ops@bastion.example.com:2201')
+        self.assertEqual(shlex.split(selective[selective.index('-e') + 1]), transport)
+        self.assertEqual(mkdir, transport + ['robot@server.example.com', 'mkdir -p -- /tmp/project'])
+        for bad in ('-oProxyCommand=foo', 'foo;bar', 'foo,,bar', 'foo:0', 'foo:65536'):
+            with self.subTest(jump_host=bad), self.assertRaises(ValueError):
+                g.validate_profile({**p, 'jump_host': bad})
+
+    def test_alias_uses_openssh_user_port_key_and_jump(self):
+        config = self.src / 'config'
+        config.write_text('Host lab_target\n  HostName target.example.com\n'
+                          '  User deploy\n  Port 2203\n  IdentityFile ~/.ssh/lab_ed25519\n'
+                          '  ProxyJump bastion\n  RemoteCommand tmux\n  RequestTTY force\n')
+        p = {**self.profile, 'host': 'lab_target', 'user': '', 'port': '', 'key_file': ' '}
+        cmd, _ = g.build_rsync(p, '', True)
+        self.assertEqual(cmd[-1], 'lab_target:/tmp/project/')
+        mkdir = g.build_remote_mkdir(p, '')
+        self.assertEqual(mkdir[-2], 'lab_target')
+        resolved = subprocess.run(mkdir[:-2] + ['-G', '-F', str(config), mkdir[-2]],
+                                  capture_output=True, text=True, check=True).stdout.splitlines()
+        for option in ('user deploy', 'hostname target.example.com', 'port 2203',
+                       'identityfile ~/.ssh/lab_ed25519', 'proxyjump bastion', 'requesttty false'):
+            self.assertIn(option, resolved)
+        self.assertNotIn('remotecommand tmux', resolved)
+
+    def test_ssh_alias_discovery_follows_includes_and_skips_patterns(self):
+        includes = self.src / 'config.d'
+        includes.mkdir()
+        config = self.src / 'config'
+        config.write_text('HOST = "target_one" target-two * !other # ignored\n'
+                          'Include "config.d/*.conf" missing\n')
+        (includes / 'jump.conf').write_text('Host jump target_one dev-*\nInclude nested config\n')
+        (self.src / 'nested').write_text('hOsT nested? final\n')
+        self.assertEqual(g._read_ssh_aliases(config), ['final', 'jump', 'target-two', 'target_one'])
+        self.assertEqual(g._read_ssh_aliases(self.src / 'missing'), [])
 
     def test_compare_modes_in_full_and_selective_commands(self):
         with patch.object(g.shutil, 'which', side_effect=lambda x: '/usr/bin/' + x):
@@ -287,7 +329,7 @@ class ConfigTests(unittest.TestCase):
         self.patcher.start()
         self.addCleanup(self.patcher.stop)
 
-    def test_default_profile_requires_user_and_directories(self):
+    def test_default_profile_has_empty_user_and_directories(self):
         profiles, active, migrated = g.load_profiles()
         self.assertFalse(migrated)
         for field in ('user', 'local_dir', 'remote_dir'):
@@ -296,7 +338,7 @@ class ConfigTests(unittest.TestCase):
             g.validate_profile(profiles[active])
 
     def test_persist_roundtrip_permissions_and_no_password(self):
-        profiles = {'Server-A': {**g.DEFAULT_PROFILE, 'host': '192.168.1.20'}}
+        profiles = {'Server-A': {**g.DEFAULT_PROFILE, 'host': '192.168.1.20', 'jump_host': 'gateway'}}
         g.persist_profiles(profiles, 'Server-A')
         actual, active, migrated = g.load_profiles()
         self.assertEqual(actual, profiles)
@@ -307,11 +349,12 @@ class ConfigTests(unittest.TestCase):
 
     def test_old_task_missing_compare_mode_defaults_to_quick(self):
         g.APP_DIR.mkdir(parents=True)
-        legacy = {k:v for k,v in g.DEFAULT_PROFILE.items() if k != 'compare_mode'}
+        legacy = {k:v for k,v in g.DEFAULT_PROFILE.items() if k not in ('compare_mode', 'jump_host')}
         g.PROFILES_FILE.write_text(json.dumps({'schema': 2, 'active':'existing',
                                                 'profiles':{'existing':legacy}}))
         profiles, active, _ = g.load_profiles()
         self.assertEqual(profiles[active]['compare_mode'], 'quick')
+        self.assertEqual(profiles[active]['jump_host'], '')
         self.assertEqual(g.sanitized_profile({'compare_mode':'unknown'})['compare_mode'], 'quick')
 
     def test_migrate_old_single_profile(self):
@@ -386,6 +429,31 @@ class GuiTests(unittest.TestCase):
         self.app._save_and_return()
         self.assertEqual(self.app.tabs.select(), str(self.app.diff_tab))
         self.assertEqual(g.load_profiles()[0][self.app.active_name]['host'], '192.168.1.100')
+
+    def test_selecting_ssh_alias_clears_manual_overrides_and_saves_alias(self):
+        self.app._show_settings()
+        self.app.update()
+        ssh_dir = Path(self.tmp.name, '.ssh')
+        ssh_dir.mkdir()
+        (ssh_dir / 'config').write_text('Host lab_target\n')
+        overrides = {'user': 'old', 'port': '1234', 'key_file': '/old/key', 'jump_host': 'old-gateway'}
+        for field, value in overrides.items():
+            self.app.vars[field].set(value)
+        self.app.password.set('old-password')
+        self.app.preview_ok = True
+        with patch.object(Path, 'home', return_value=ssh_dir.parent):
+            self.app._refresh_ssh_aliases()
+        self.app.host_combo.current(0)
+        self.app.host_combo.event_generate('<<ComboboxSelected>>')
+        self.assertEqual(self.app.vars['host'].get(), 'lab_target')
+        self.assertTrue(all(self.app.vars[field].get() == '' for field in overrides))
+        self.assertEqual(self.app.password.get(), '')
+        self.assertFalse(self.app.preview_ok)
+        self.assertIn('lab_target', self.app.route_summary.get())
+        self.assertTrue(self.app._save_profile())
+        profiles, active, _ = g.load_profiles()
+        self.assertEqual(profiles[active]['host'], 'lab_target')
+        self.assertEqual(profiles[active]['port'], '')
 
     def test_compare_mode_is_next_to_delete_and_saved_in_profile(self):
         self.assertEqual(self.app.vars['compare_mode'].get(), 'quick')
