@@ -38,6 +38,14 @@ DEFAULT_PROFILE = {
     "jump_host": "",
     "local_dir": "",
     "remote_dir": "",
+    "dest_host": "",
+    "dest_user": "",
+    "dest_port": "",
+    "dest_dir": "",
+    "dest_key_file": "",
+    "dest_jump_host": "",
+    "remote_reverse": False,
+    "remote_route": "bridge",
     "use_delete": False,
     "compare_mode": "quick",
     "excludes": DEFAULT_EXCLUDES,
@@ -62,11 +70,23 @@ def sanitized_profile(data: object) -> dict:
                 result[key] = value if isinstance(value, bool) else default
             elif isinstance(value, str):
                 result[key] = value
-    if result["direction"] not in ("upload", "download"):
+    if result["direction"] not in ("upload", "download", "remote"):
         result["direction"] = "upload"
     if result["compare_mode"] not in COMPARE_LABELS:
         result["compare_mode"] = "quick"
+    if result["remote_route"] not in ("bridge", "direct"):
+        result["remote_route"] = "bridge"
     return result
+
+
+def remote_endpoints(p: dict) -> tuple[dict, dict]:
+    """! @brief 按本次方向返回两端连接，保留任务中 A、B 的固定身份。"""
+    source = {**p, "direction": "upload"}
+    target = {**p, "direction": "upload"}
+    for field in ("host", "user", "port", "key_file", "jump_host"):
+        target[field] = p["dest_" + field]
+    target["remote_dir"] = p["dest_dir"]
+    return (target, source) if p["remote_reverse"] else (source, target)
 
 
 def load_profiles() -> tuple[dict[str, dict], str, bool]:

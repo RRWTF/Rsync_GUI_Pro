@@ -8,6 +8,7 @@ import re
 import signal
 import subprocess
 import threading
+from contextlib import nullcontext
 from pathlib import Path
 from queue import Queue
 
@@ -50,10 +51,11 @@ class SyncRunner:
         try:
             if mode in ("sync", "selective"):
                 validated = validate_profile(profile, password)
-                if validated["direction"] == "upload":
-                    mkdir_cmd = build_remote_mkdir(profile, password)
-                    self._events.put(("log", "检查 / 创建远程目标目录..."))
+                bridge = validated["direction"] == "remote" and validated["remote_route"] == "bridge"
+                if validated["direction"] in ("upload", "remote") and not bridge:
                     mk_env = env if mode == "sync" else selective_jobs[0][1]
+                    mkdir_cmd = build_remote_mkdir(profile, mk_env.get("SSHPASS", password))
+                    self._events.put(("log", "检查 / 创建远程目标目录..."))
                     p = subprocess.Popen(
                         mkdir_cmd, env=mk_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True
                     )
@@ -61,7 +63,7 @@ class SyncRunner:
                     buf = p.communicate()[0].decode("utf-8", errors="replace")
                     if p.returncode != 0:
                         raise RuntimeError(f"创建远程目录失败（退出码 {p.returncode}）：{buf.strip()}")
-                else:
+                elif validated["direction"] == "download":
                     if self._stop_event.is_set():
                         raise RuntimeError("任务已取消")
                     Path(validated["local_dir"]).mkdir(parents=True, exist_ok=True)
@@ -71,14 +73,22 @@ class SyncRunner:
                     raise RuntimeError("任务已取消")
                 if mode == "selective":
                     self._events.put(("log", f"阶段 {stage_index}/{len(jobs)}：{stage}"))
-                p = subprocess.Popen(
-                    job_cmd,
-                    env=job_env,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.STDOUT,
-                    bufsize=0,
-                    start_new_session=True,
+                # 远程 rsync 从 SSH 标准输入读取清单，清单文件始终由本机管理。
+                filelist = (
+                    temp_paths[stage_index - 1].open("rb")
+                    if mode == "selective" and profile["direction"] == "remote" and profile.get("remote_route", "bridge") == "direct"
+                    else nullcontext(None)
                 )
+                with filelist as stdin:
+                    p = subprocess.Popen(
+                        job_cmd,
+                        env=job_env,
+                        stdin=stdin,
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.STDOUT,
+                        bufsize=0,
+                        start_new_session=True,
+                    )
                 self._process = p
                 decoder = codecs.getincrementaldecoder("utf-8")("replace")
                 remaining = ""

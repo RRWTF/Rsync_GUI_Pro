@@ -22,6 +22,7 @@ from .profiles import (
     DEFAULT_PROFILE,
     get_patterns,
     sanitized_profile,
+    remote_endpoints,
 )
 from .reports import open_history_log, write_diff_csv
 from .runner import SyncRunner
@@ -72,10 +73,19 @@ class SyncApp(tk.Tk):
             "jump_host": tk.StringVar(),
             "local_dir": tk.StringVar(),
             "remote_dir": tk.StringVar(),
+            "dest_host": tk.StringVar(),
+            "dest_user": tk.StringVar(),
+            "dest_port": tk.StringVar(),
+            "dest_dir": tk.StringVar(),
+            "dest_key_file": tk.StringVar(),
+            "dest_jump_host": tk.StringVar(),
+            "remote_reverse": tk.BooleanVar(value=False),
+            "remote_route": tk.StringVar(value="bridge"),
             "use_delete": tk.BooleanVar(value=False),
             "compare_mode": tk.StringVar(value="quick"),
         }
         self.password = tk.StringVar()
+        self.dest_password = tk.StringVar()
         self.profiles = {}
         self.active_name = ""
         self.log_lines = 0
@@ -87,6 +97,7 @@ class SyncApp(tk.Tk):
         for var in self.vars.values():
             var.trace_add("write", self._changed_value)
         self.password.trace_add("write", lambda *_: self._invalidate(clear_preview=True) if not self._loading else None)
+        self.dest_password.trace_add("write", lambda *_: self._invalidate(clear_preview=True) if not self._loading else None)
         self.filter_var.trace_add("write", self._schedule_filter)
         self.search_var.trace_add("write", self._schedule_filter)
         try:
@@ -115,13 +126,20 @@ class SyncApp(tk.Tk):
             self.status.set("已选择快速比较：根据文件大小和修改时间判断是否传输。")
 
     def _refresh_ssh_aliases(self):
-        self.host_combo.configure(values=read_ssh_aliases(Path.home() / ".ssh" / "config"))
+        aliases = read_ssh_aliases(Path.home() / ".ssh" / "config")
+        for combo in (self.host_combo, self.dest_host_combo, self.jump_combo, self.dest_jump_combo):
+            combo.configure(values=aliases)
 
     def _choose_ssh_alias(self, _event=None):
         # 切换到别名时清除旧连接的覆盖项，避免沿用原任务的用户、端口或凭据。
         for field in ("user", "port", "key_file", "jump_host"):
             self.vars[field].set("")
         self.password.set("")
+
+    def _choose_dest_alias(self, _event=None):
+        for field in ("dest_user", "dest_port", "dest_key_file", "dest_jump_host"):
+            self.vars[field].set("")
+        self.dest_password.set("")
 
     def _show_settings(self):
         self.tabs.select(self.settings_tab)
@@ -142,12 +160,36 @@ class SyncApp(tk.Tk):
         remote = p["remote_dir"].strip() or "（未设置）"
         direction = p["direction"]
         source, target = (local, remote) if direction == "upload" else (remote, local)
+        remote_transfer = direction == "remote"
+        for widget in self.local_path_widgets:
+            if remote_transfer:
+                widget.grid_remove()
+            else:
+                widget.grid()
+        for widget in self.dest_path_widgets:
+            if remote_transfer:
+                widget.grid()
+            else:
+                widget.grid_remove()
+        self.remote_path_label.configure(text="服务器 A 目录" if remote_transfer else "远程目录")
+        if remote_transfer:
+            self.destination_frame.pack(fill="x", pady=(0, 8), before=self.paths_frame)
+            self.remote_controls.pack(fill="x", pady=(4, 0))
+            source_profile, _ = remote_endpoints(p)
+            source = ssh_destination(source_profile["host"], source_profile["user"])
+            if source_profile["port"].strip():
+                source += ":" + source_profile["port"].strip()
+            source += ":" + source_profile["remote_dir"]
+            target = self._target_description(p)
+        else:
+            self.destination_frame.pack_forget()
+            self.remote_controls.pack_forget()
         count = len(get_patterns(p["excludes"]))
         safeguard = "⚠ 删除目标多余文件已开启" if p["use_delete"] else "不删除目标多余文件"
         compare_text = "精确比较（Checksum）" if p["compare_mode"] == "checksum" else "快速比较（时间戳）"
         self.route_summary.set(
             f"{endpoint}   ·   排除 {count} 条规则   ·   {safeguard}   ·   {compare_text}\n"
-            f'{"上传" if direction == "upload" else "下载"}：{source}  →  {target}'
+            f"{'远程互传' if remote_transfer else '上传' if direction == 'upload' else '下载'}：{source}  →  {target}"
         )
         self.route_label.configure(foreground="#b91c1c" if p["use_delete"] else "#334155")
 
@@ -168,10 +210,6 @@ class SyncApp(tk.Tk):
         self.checked_rows.clear()
         self._update_checked_summary()
         self._refresh_select_controls()
-        # The old preview remains visible after a sync, but its checkboxes are stale.
-        for iid in self.tree.get_children(""):
-            idx = int(iid)
-            self.tree.set(iid, "checked", "☐" if selected_file_path(self.diff_records[idx]) else "—")
         self.sync_btn.configure(state="disabled")
         if clear_preview and self.diff_records:
             self.diff_records.clear()
@@ -184,7 +222,8 @@ class SyncApp(tk.Tk):
         return result
 
     def _signature(self):
-        return (json.dumps(self._settings(), sort_keys=True, ensure_ascii=False), self.password.get())
+        return (json.dumps(self._settings(), sort_keys=True, ensure_ascii=False),
+                self.password.get(), self.dest_password.get())
 
     def _refresh_profiles(self):
         self.profile_combo.configure(values=list(self.profiles))
@@ -198,6 +237,7 @@ class SyncApp(tk.Tk):
             var.set(profile[key])
         self.compare_choice.set(COMPARE_LABELS[profile["compare_mode"]])
         self.password.set("")
+        self.dest_password.set("")
         self.exclude_text.delete("1.0", "end")
         self.exclude_text.insert("1.0", profile["excludes"])
         self.exclude_text.edit_modified(False)
@@ -414,7 +454,7 @@ class SyncApp(tk.Tk):
         profile = self._settings()
         password = self.password.get()
         try:
-            cmd, env = build_rsync(profile, password, dry_run=True)
+            cmd, env = build_rsync(profile, password, dry_run=True, dest_password=self.dest_password.get())
         except ValueError as exc:
             messagebox.showerror("配置错误", str(exc))
             return
@@ -431,14 +471,26 @@ class SyncApp(tk.Tk):
         self.tabs.select(self.diff_tab)
         self.runner.start(cmd, env, mode="preview", signature=signature)
 
+    def _target_description(self, profile):
+        if profile["direction"] == "remote":
+            _, target = remote_endpoints(profile)
+            destination = ssh_destination(target["host"], target["user"])
+            if target["port"].strip():
+                destination += ":" + target["port"].strip()
+            return destination + ":" + target["remote_dir"]
+        return profile["remote_dir"] if profile["direction"] == "upload" else profile["local_dir"]
+
     def sync(self):
+        if self.checked_rows:
+            messagebox.showinfo("已有勾选项目", "请使用“仅同步已勾选文件”；如需同步全部差异，请先清空勾选。")
+            return
         if self.running or not self.preview_ok or self.preview_signature != self._signature():
             messagebox.showwarning("需要预览", "任务内容已改变或预览未成功，请重新预览。")
             return
         profile = self._settings()
         password = self.password.get()
-        target = profile["remote_dir"] if profile["direction"] == "upload" else profile["local_dir"]
-        device = "远程服务器" if profile["direction"] == "upload" else "本地电脑"
+        target = self._target_description(profile)
+        device = "本地电脑" if profile["direction"] == "download" else "远程服务器"
         deletes = sum(1 for row in self.diff_records if row["status"] == "删除")
         warning = "\n\n⚠ 已启用 --delete：目标端额外文件会被删除。" if profile["use_delete"] else ""
         compare_info = COMPARE_LABELS[profile["compare_mode"]]
@@ -450,7 +502,7 @@ class SyncApp(tk.Tk):
         if not messagebox.askyesno("确认执行同步", msg, default="no"):
             return
         try:
-            cmd, env = build_rsync(profile, password, dry_run=False)
+            cmd, env = build_rsync(profile, password, dry_run=False, dest_password=self.dest_password.get())
         except ValueError as exc:
             messagebox.showerror("配置错误", str(exc))
             return
@@ -474,22 +526,68 @@ class SyncApp(tk.Tk):
 
     def _refresh_select_controls(self):
         can_choose = self.preview_ok and not self.running
+        self.sync_btn.configure(state="normal" if can_choose and not self.checked_rows else "disabled")
         self.select_visible_btn.configure(state="normal" if can_choose else "disabled")
         self.clear_checked_btn.configure(state="normal" if can_choose and self.checked_rows else "disabled")
         self.selective_btn.configure(state="normal" if can_choose and self.checked_rows else "disabled")
+        self._refresh_tree_checks()
+
+    def _refresh_tree_checks(self):
+        nodes = list(self._tree_nodes())
+        if not nodes:
+            return
+        # 按完整预览统计，使筛选隐藏或超过显示上限的文件也参与目录勾选状态。
+        directory_counts = {}
+        for idx, row in enumerate(self.diff_records):
+            path = selected_file_path(row)
+            if path is None:
+                continue
+            parts = path.split("/")
+            for depth in range(len(parts)):
+                directory = "/".join(parts[:depth])
+                counts = directory_counts.setdefault(directory, [0, 0])
+                counts[0] += 1
+                counts[1] += idx in self.checked_rows
+        for iid in nodes:
+            if iid.isdecimal():
+                idx = int(iid)
+                selectable = selected_file_path(self.diff_records[idx]) is not None
+                state = ("☑" if idx in self.checked_rows else "☐") if selectable else "—"
+            else:
+                total, selected = directory_counts.get(iid.removeprefix("dir:"), (0, 0))
+                if not total:
+                    state = "—"
+                elif not selected:
+                    state = "☐"
+                elif selected == total:
+                    state = "☑"
+                else:
+                    state = "◩"
+            self.tree.set(iid, "checked", state)
 
     def _toggle_checked(self, iid: str):
         if self.running or not self.preview_ok or not self.tree.exists(iid):
             return
-        idx = int(iid)
-        if selected_file_path(self.diff_records[idx]) is None:
-            self.status.set("目录行或特殊路径不能单独同步，请勾选具体文件。")
-            return
-        if idx in self.checked_rows:
-            self.checked_rows.remove(idx)
+        if iid.isdecimal():
+            idx = int(iid)
+            if selected_file_path(self.diff_records[idx]) is None:
+                self.status.set("此文件路径不支持单独同步。")
+                return
+            indices = {idx}
         else:
-            self.checked_rows.add(idx)
-        self.tree.set(iid, "checked", "☑" if idx in self.checked_rows else "☐")
+            directory = iid.removeprefix("dir:")
+            prefix = directory + "/" if directory else ""
+            indices = {
+                idx for idx, row in enumerate(self.diff_records)
+                if (path := selected_file_path(row)) is not None and path.startswith(prefix)
+            }
+            if not indices:
+                self.status.set("此目录没有可单独同步的文件差异。")
+                return
+        if indices <= self.checked_rows:
+            self.checked_rows.difference_update(indices)
+        else:
+            self.checked_rows.update(indices)
         self.tree.focus(iid)
         self.tree.selection_set(iid)
         self._update_checked_summary()
@@ -500,6 +598,14 @@ class SyncApp(tk.Tk):
             return
         iid = self.tree.identify_row(event.y)
         if iid:
+            if not iid.isdecimal() and self.tree.identify_column(event.x) != "#1":
+                # 展开箭头交给 Tk 自带绑定处理，避免一次点击触发两次切换。
+                if self.tree.identify_element(event.x, event.y).endswith("indicator"):
+                    return
+                self.tree.item(iid, open=not self.tree.item(iid, "open"))
+                self.tree.focus(iid)
+                self.tree.selection_set(iid)
+                return "break"
             self._toggle_checked(iid)
             return "break"
 
@@ -512,7 +618,9 @@ class SyncApp(tk.Tk):
     def _check_visible(self):
         if self.running or not self.preview_ok:
             return
-        for iid in self.tree.get_children(""):
+        for iid in self._tree_nodes():
+            if not iid.isdecimal():
+                continue
             idx = int(iid)
             if selected_file_path(self.diff_records[idx]) is not None:
                 self.checked_rows.add(idx)
@@ -524,8 +632,6 @@ class SyncApp(tk.Tk):
         if self.running or not self.preview_ok:
             return
         self.checked_rows.clear()
-        for iid in self.tree.get_children(""):
-            self.tree.set(iid, "checked", "☐" if selected_file_path(self.diff_records[int(iid)]) else "—")
         self._update_checked_summary()
         self._refresh_select_controls()
 
@@ -539,7 +645,7 @@ class SyncApp(tk.Tk):
             return
         profile = self._settings()
         password = self.password.get()
-        target = profile["remote_dir"] if profile["direction"] == "upload" else profile["local_dir"]
+        target = self._target_description(profile)
         deletes = sum(row["status"] == "删除" for row in selected)
         # Selection is explicit: display affected paths, not only a count.
         names = "\n".join("  • " + rec["path"] for rec in selected[:15])
@@ -553,7 +659,7 @@ class SyncApp(tk.Tk):
         if not messagebox.askyesno("确认仅同步已勾选文件", msg, default="no"):
             return
         try:
-            jobs, temp_paths = make_selection_jobs(profile, password, selected)
+            jobs, temp_paths = make_selection_jobs(profile, password, selected, dest_password=self.dest_password.get())
         except (ValueError, OSError) as exc:
             messagebox.showerror("无法创建同步清单", str(exc))
             return
@@ -612,7 +718,6 @@ class SyncApp(tk.Tk):
                     if mode == "preview" and code == 0 and not cancelled and signature == self._signature():
                         self.preview_ok = True
                         self.preview_signature = signature
-                        self.sync_btn.configure(state="normal")
                         self._refresh_select_controls()
                         self.status.set(f"预览成功：共 {len(self.diff_records)} 项变化。核对后可执行同步。")
                     elif mode in ("sync", "selective") and code == 0 and not cancelled:
@@ -644,52 +749,90 @@ class SyncApp(tk.Tk):
             self.after_cancel(self._filter_after)
         self._filter_after = self.after(220, self._render_rows)
 
+    def _tree_nodes(self):
+        # 遍历所有已筛选节点，折叠状态只影响显示，不影响批量勾选。
+        pending = list(reversed(self.tree.get_children("")))
+        while pending:
+            iid = pending.pop()
+            yield iid
+            pending.extend(reversed(self.tree.get_children(iid)))
+
     def _render_rows(self):
-        self._filter_after = None
+        if self._filter_after is not None:
+            self.after_cancel(self._filter_after)
+            self._filter_after = None
         status = self.filter_var.get()
         query = self.search_var.get().casefold().strip()
+        new_preview = not self.tree.get_children()
+        opened = {iid for iid in self._tree_nodes() if self.tree.item(iid, "open")}
         self.tree.delete(*self.tree.get_children())
+        directories = {}
         count = 0
+        node_count = 0
+        filtered = status != "全部" or bool(query)
         for idx, row in enumerate(self.diff_records):
             if status != "全部" and row["status"] != status:
                 continue
             if query and query not in row["path"].casefold():
                 continue
-            if count >= MAX_TABLE_ROWS:
+            path = row["path"].removeprefix("./").rstrip("/")
+            parts = path.split("/") if path and path != "." else []
+            is_directory = row["status"] == "目录" or row["path"].endswith("/")
+            parents = parts if is_directory else parts[:-1]
+            paths = [""] + ["/".join(parents[:depth]) for depth in range(1, len(parents) + 1)]
+            missing = sum(directory not in directories for directory in paths)
+            # 把为层级展示补出的父目录也算入上限，避免深层路径放大界面节点数量。
+            if node_count + missing + (not is_directory) > MAX_TABLE_ROWS:
                 break
+            parent = ""
+            for directory in paths:
+                if directory not in directories:
+                    iid = "dir:" + directory
+                    self.tree.insert(
+                        parent, "end", iid=iid,
+                        text=directory.rsplit("/", 1)[-1] or "同步目录",
+                        values=("—", "目录", "", directory or ".", "", 0),
+                        open=new_preview or not directory or filtered or iid in opened,
+                        tags=("目录",),
+                    )
+                    directories[directory] = iid
+                    node_count += 1
+                parent = directories[directory]
             checked = ("☑" if idx in self.checked_rows else "☐") if selected_file_path(row) else "—"
-            self.tree.insert(
-                "",
-                "end",
-                iid=str(idx),
-                values=(checked, row["status"], bytes_label(row["bytes"]), row["path"], row["code"], row["bytes"]),
-                tags=(row["status"],),
-            )
+            values = (checked, row["status"], bytes_label(row["bytes"]), row["path"], row["code"], row["bytes"])
+            if is_directory:
+                # 实际目录差异复用已有的层级节点，保留它的 rsync 属性与删除标识。
+                self.tree.item(parent, values=values, tags=(row["status"],))
+            else:
+                self.tree.insert(parent, "end", iid=str(idx), text=parts[-1] if parts else row["path"],
+                                 values=values, tags=(row["status"],))
+                node_count += 1
             count += 1
-        if self.diff_records and (status != "全部" or query):
+        column, reverse = getattr(self, "_sort_state", ("path", False))
+        self._sort_by(column, reverse)
+        self._refresh_tree_checks()
+        if self.diff_records:
             self.status.set(
-                f"当前筛选显示 {count} 行（最多 {MAX_TABLE_ROWS} 行），全部预览 {len(self.diff_records)} 行。"
+                f"当前目录树显示 {count} 项差异，共 {node_count} 个节点（最多 {MAX_TABLE_ROWS} 个）；"
+                f"全部预览 {len(self.diff_records)} 项。"
             )
 
-    def _sort_by(self, column):
-        values = [(self.tree.set(node, column), node) for node in self.tree.get_children("")]
-        if not values:
-            return
-        rev = getattr(self, "_sort_state", (None, False))
-        reverse = not rev[1] if rev[0] == column else False
-        if column == "size":
+    def _sort_by(self, column, reverse=None):
+        if reverse is None:
+            previous_column, previous_reverse = getattr(self, "_sort_state", (None, False))
+            reverse = not previous_reverse if previous_column == column else False
 
-            def key(item):
-                return int(self.tree.set(item[1], "bytes_raw"))
+        def key(iid):
+            value = self.tree.set(iid, "bytes_raw" if column == "size" else column)
+            return int(value or 0) if column == "size" else value.casefold()
 
-        else:
-
-            def key(item):
-                return item[0].casefold()
-
-        values.sort(key=key, reverse=reverse)
-        for index, (_, node) in enumerate(values):
-            self.tree.move(node, "", index)
+        # 只调整同一父目录中的顺序，让排序后的路径仍保持层级关系。
+        for parent in ["", *self._tree_nodes()]:
+            children = self.tree.get_children(parent)
+            directories = sorted((iid for iid in children if not iid.isdecimal()), key=key, reverse=reverse)
+            files = sorted((iid for iid in children if iid.isdecimal()), key=key, reverse=reverse)
+            for index, iid in enumerate(directories + files):
+                self.tree.move(iid, parent, index)
         self._sort_state = (column, reverse)
 
     def cancel(self):

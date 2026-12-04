@@ -44,12 +44,25 @@ def build_window(app):
     directions = ttk.Frame(quick)
     directions.pack(fill="x")
     app.direction_radios = []
-    for label, value in [("↑ 本地 → 远程（上传）", "upload"), ("↓ 远程 → 本地（下载）", "download")]:
+    for label, value in [
+        ("↑ 本地 → 远程", "upload"),
+        ("↓ 远程 → 本地", "download"),
+        ("远程 → 远程", "remote"),
+    ]:
         btn = ttk.Radiobutton(directions, text=label, variable=app.vars["direction"], value=value)
-        btn.pack(side="left", padx=(0, 20))
+        btn.pack(side="left", padx=(0, 12))
         app.direction_radios.append(btn)
     app.settings_button = ttk.Button(directions, text="⚙ 编辑任务设置", command=app._show_settings)
     app.settings_button.pack(side="right")
+    app.remote_controls = ttk.Frame(quick)
+    for label, value in [("A → B", False), ("B → A", True)]:
+        button = ttk.Radiobutton(app.remote_controls, text=label, variable=app.vars["remote_reverse"], value=value)
+        button.pack(side="left", padx=(0, 12))
+        app.config_widgets.append(button)
+    for label, value in [("经本机跳转", "bridge"), ("两端直连", "direct")]:
+        button = ttk.Radiobutton(app.remote_controls, text=label, variable=app.vars["remote_route"], value=value)
+        button.pack(side="left", padx=(0, 12))
+        app.config_widgets.append(button)
     # Secondary row: safety switch followed immediately by file-comparison mode.
     # This wraps the controls intentionally so the chooser remains usable at 830px.
     comparison_controls = ttk.Frame(quick)
@@ -130,19 +143,20 @@ def _build_diff_tab(app):
     app.tree = ttk.Treeview(
         tree_area,
         columns=("checked", "status", "size", "path", "code", "bytes_raw"),
-        displaycolumns=("checked", "status", "size", "path", "code"),
-        show="headings",
+        displaycolumns=("checked", "status", "size", "code"),
+        show="tree headings",
         selectmode="browse",
     )
+    app.tree.heading("#0", text="目录 / 文件", command=lambda: app._sort_by("path"))
+    app.tree.column("#0", width=480, minwidth=180, stretch=True)
     for key, title, width, anchor in [
         ("checked", "勾选", 53, "center"),
         ("status", "操作", 76, "center"),
         ("size", "大小", 100, "e"),
-        ("path", "相对路径 / 文件", 560, "w"),
         ("code", "rsync 标识", 128, "center"),
     ]:
         app.tree.heading(key, text=title, command=lambda c=key: app._sort_by(c))
-        app.tree.column(key, width=width, minwidth=70, anchor=anchor, stretch=(key == "path"))
+        app.tree.column(key, width=width, minwidth=50, anchor=anchor, stretch=False)
     for status, color in [
         ("删除", "#b91c1c"),
         ("新增", "#167c3e"),
@@ -161,8 +175,9 @@ def _build_diff_tab(app):
     app.tree.bind("<space>", app._space_diff_row)
     ttk.Label(
         app.diff_tab,
-        text="单击文件行勾选/取消；支持按筛选批量勾选。目录行不支持单独同步。上方“同步全部差异”不受勾选影响。",
+        text="点击目录名展开/折叠，点击目录勾选框选择其全部文件差异（含筛选隐藏项）；◩ 表示部分选中。",
         foreground="#666",
+        wraplength=1000,
     ).pack(anchor="w", pady=4)
 
 
@@ -199,7 +214,7 @@ def _build_settings_tab(app):
     settings_canvas.bind("<Configure>", lambda e: settings_canvas.itemconfigure(settings_window, width=e.width))
     app.settings_canvas = settings_canvas
 
-    conn = ttk.LabelFrame(settings_body, text="SSH 连接", padding=8)
+    conn = ttk.LabelFrame(settings_body, text="SSH 连接（远程互传时为服务器 A）", padding=8)
     conn.pack(fill="x", pady=(0, 8))
     for c in (1, 3):
         conn.columnconfigure(c, weight=1)
@@ -221,7 +236,10 @@ def _build_settings_tab(app):
     key_btn = ttk.Button(conn, text="选择私钥", command=app._browse_key)
     key_btn.grid(row=2, column=3, sticky="w", padx=4)
     app.config_widgets.append(key_btn)
-    _connection_field(app, conn, "跳板机（可选）", "jump_host", 3, 0)
+    ttk.Label(conn, text="跳板机（可选）").grid(row=3, column=0, sticky="w", padx=4, pady=3)
+    app.jump_combo = ttk.Combobox(conn, textvariable=app.vars["jump_host"], postcommand=app._refresh_ssh_aliases)
+    app.jump_combo.grid(row=3, column=1, sticky="ew", padx=4)
+    app.config_widgets.append(app.jump_combo)
     ttk.Label(conn, text="例如 jump 或 ops@bastion:2222，多台用逗号分隔。", foreground="#666").grid(
         row=3, column=2, columnspan=2, sticky="w", padx=4
     )
@@ -231,21 +249,60 @@ def _build_settings_tab(app):
         foreground="#666",
     ).grid(row=4, column=0, columnspan=4, sticky="w", padx=4)
 
-    paths = ttk.LabelFrame(settings_body, text="本地 / 远程目录", padding=8)
+    app.destination_frame = ttk.LabelFrame(settings_body, text="服务器 B（远程互传）", padding=8)
+    dest = app.destination_frame
+    for column in (1, 3):
+        dest.columnconfigure(column, weight=1)
+    ttk.Label(dest, text="地址 / SSH 别名").grid(row=0, column=0, sticky="w", padx=4)
+    app.dest_host_combo = ttk.Combobox(dest, textvariable=app.vars["dest_host"], postcommand=app._refresh_ssh_aliases)
+    app.dest_host_combo.grid(row=0, column=1, sticky="ew", padx=4)
+    app.dest_host_combo.bind("<<ComboboxSelected>>", app._choose_dest_alias)
+    app.config_widgets.append(app.dest_host_combo)
+    _connection_field(app, dest, "SSH 用户", "dest_user", 0, 2)
+    _connection_field(app, dest, "SSH 端口", "dest_port", 1, 0)
+    _connection_field(app, dest, "私钥文件（可选）", "dest_key_file", 2, 0)
+    ttk.Label(dest, text="跳板机（可选）").grid(row=2, column=2, sticky="w", padx=4, pady=3)
+    app.dest_jump_combo = ttk.Combobox(
+        dest, textvariable=app.vars["dest_jump_host"], postcommand=app._refresh_ssh_aliases
+    )
+    app.dest_jump_combo.grid(row=2, column=3, sticky="ew", padx=4)
+    app.config_widgets.append(app.dest_jump_combo)
+    ttk.Label(dest, text="密码（不保存）").grid(row=3, column=0, sticky="w", padx=4)
+    password_entry = ttk.Entry(dest, textvariable=app.dest_password, show="*")
+    password_entry.grid(row=3, column=1, sticky="ew", padx=4)
+    app.config_widgets.append(password_entry)
+    ttk.Label(
+        dest,
+        text="经本机跳转时，两端均使用本机 SSH 配置和认证。两端直连时，目标连接使用源服务器的 SSH 配置。",
+        foreground="#666",
+        wraplength=700,
+    ).grid(row=4, column=0, columnspan=4, sticky="w", padx=4)
+
+    paths = ttk.LabelFrame(settings_body, text="同步目录", padding=8)
+    app.paths_frame = paths
     paths.pack(fill="x", pady=(0, 8))
     paths.columnconfigure(1, weight=1)
-    ttk.Label(paths, text="本地目录").grid(row=0, column=0, sticky="w", padx=4, pady=3)
+    local_label = ttk.Label(paths, text="本地目录")
+    local_label.grid(row=0, column=0, sticky="w", padx=4, pady=3)
     local_entry = ttk.Entry(paths, textvariable=app.vars["local_dir"])
     local_entry.grid(row=0, column=1, sticky="ew", padx=4)
     app.config_widgets.append(local_entry)
     local_btn = ttk.Button(paths, text="浏览", command=app._browse_local)
     local_btn.grid(row=0, column=2, padx=4)
     app.config_widgets.append(local_btn)
-    ttk.Label(paths, text="远程目录").grid(row=1, column=0, sticky="w", padx=4, pady=3)
+    app.local_path_widgets = [local_label, local_entry, local_btn]
+    app.remote_path_label = ttk.Label(paths, text="远程目录")
+    app.remote_path_label.grid(row=1, column=0, sticky="w", padx=4, pady=3)
     remote_entry = ttk.Entry(paths, textvariable=app.vars["remote_dir"])
     remote_entry.grid(row=1, column=1, sticky="ew", padx=4)
     app.config_widgets.append(remote_entry)
     ttk.Label(paths, text="例如 /root/hil-serl", foreground="#777").grid(row=1, column=2, padx=4)
+    dest_label = ttk.Label(paths, text="服务器 B 目录")
+    dest_label.grid(row=2, column=0, sticky="w", padx=4, pady=3)
+    dest_entry = ttk.Entry(paths, textvariable=app.vars["dest_dir"])
+    dest_entry.grid(row=2, column=1, sticky="ew", padx=4)
+    app.config_widgets.append(dest_entry)
+    app.dest_path_widgets = [dest_label, dest_entry]
 
     filters = ttk.LabelFrame(settings_body, text="排除规则（每行一个 rsync 模式；# 开头为注释）", padding=8)
     filters.pack(fill="x", pady=(0, 8))

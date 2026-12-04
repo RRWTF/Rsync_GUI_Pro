@@ -24,6 +24,114 @@ from rsync_gui.runner import SyncRunner
 
 
 class CoreTests(unittest.TestCase):
+    def test_bridge_command_keeps_both_passwords_out_of_arguments(self):
+        p = {**self.profile, "direction": "remote", "dest_host": "target",
+             "dest_dir": "/srv/data", "remote_reverse": True}
+        with patch.object(commands.shutil, "which", return_value="/bin/tool"):
+            command, env = g.build_rsync(p, "password-a", True, "password-b")
+        self.assertIn("bridge.py", command[1])
+        self.assertEqual(env["SSHPASS"], "password-a")
+        self.assertEqual(env["RSYNC_GUI_DEST_PASSWORD"], "password-b")
+        self.assertNotIn("password-a", shlex.join(command))
+        self.assertNotIn("password-b", shlex.join(command))
+        source, target = profile_store.remote_endpoints(g.sanitized_profile(p))
+        self.assertEqual((source["host"], source["remote_dir"]), ("target", "/srv/data"))
+        self.assertEqual(target["host"], self.profile["host"])
+
+    def test_remote_to_remote_preview_selective_delete_and_full_transfer(self):
+        fakebin = Path(self.temp.name, "bin")
+        fakebin.mkdir()
+        fake_ssh = fakebin / "ssh"
+        fake_ssh.write_text("""#!/usr/bin/env python3
+import os, sys
+args = sys.argv[1:]
+while args and args[0].startswith('-'):
+    args = args[2:] if args[0] in ('-p', '-o', '-i', '-J') else args[1:]
+os.execv('/bin/sh', ['/bin/sh', '-c', ' '.join(args[1:])])
+""")
+        fake_ssh.chmod(0o755)
+        destination = Path(self.temp.name, "destination")
+        destination.mkdir()
+        (self.src / "chosen.txt").write_text("ABCD")
+        (destination / "chosen.txt").write_text("WXYZ")
+        metadata = (self.src / "chosen.txt").stat()
+        os.utime(destination / "chosen.txt", ns=(metadata.st_atime_ns, metadata.st_mtime_ns))
+        (self.src / "unselected.txt").write_text("keep out")
+        (self.src / "excluded.log").write_text("excluded")
+        (destination / "delete.txt").write_text("remove")
+        (destination / "keep.txt").write_text("keep")
+        p = {
+            **self.profile,
+            "direction": "remote",
+            "remote_route": "direct",
+            "host": "source",
+            "local_dir": "",
+            "remote_dir": str(self.src),
+            "dest_host": "target",
+            "dest_dir": str(destination),
+            "use_delete": True,
+            "compare_mode": "checksum",
+            "excludes": "*.log",
+        }
+        with patch.dict(os.environ, {"PATH": str(fakebin) + os.pathsep + os.environ["PATH"]}):
+            command, env = g.build_rsync(p, "", True)
+            output = subprocess.run(command, env=env, check=True, capture_output=True, text=True).stdout
+            records = [r for line in output.splitlines() if (r := g.parse_diff(line))]
+            self.assertIn("chosen.txt", [r["path"] for r in records])
+            self.assertNotIn("excluded.log", [r["path"] for r in records])
+            self.assertEqual((destination / "chosen.txt").read_text(), "WXYZ")
+            selected = [r for r in records if r["path"] in ("chosen.txt", "delete.txt")]
+            jobs, paths = g.make_selection_jobs(p, "", selected)
+            events = queue.Queue()
+            SyncRunner(events)._run(None, None, "selective", None, p, "", jobs, paths)
+            messages = []
+            while not events.empty():
+                messages.append(events.get_nowait())
+            self.assertEqual(messages[-1], ("done", "selective", None, 0, False), messages)
+            self.assertTrue(all(not path.exists() for path in paths))
+            self.assertEqual((destination / "chosen.txt").read_text(), "ABCD")
+            self.assertFalse((destination / "unselected.txt").exists())
+            self.assertFalse((destination / "delete.txt").exists())
+            self.assertTrue((destination / "keep.txt").exists())
+            command, env = g.build_rsync(p, "", False)
+            subprocess.run(command, env=env, check=True, capture_output=True)
+            self.assertTrue((destination / "unselected.txt").exists())
+            self.assertFalse((destination / "keep.txt").exists())
+            reverse = {**p, "remote_dir": str(destination), "dest_dir": str(self.src)}
+            command, env = g.build_rsync(reverse, "", False)
+            subprocess.run(command, env=env, check=True, capture_output=True)
+
+    def test_remote_destination_validation_and_source_password(self):
+        p = {
+            **self.profile,
+            "direction": "remote",
+            "remote_route": "direct",
+            "local_dir": "",
+            "dest_host": "target_alias",
+            "dest_dir": "/srv/data",
+            "dest_port": "2224",
+            "dest_user": "deploy",
+        }
+        with patch.object(commands.shutil, "which", return_value="/bin/tool"):
+            command, env = g.build_rsync(p, "secret", True)
+        self.assertEqual(env["SSHPASS"], "secret")
+        self.assertNotIn("secret", shlex.join(command))
+        inner = shlex.split(command[-1])
+        target_ssh = shlex.split(inner[inner.index("-e") + 1])
+        self.assertEqual(target_ssh[target_ssh.index("-p") + 1], "2224")
+        self.assertIn("BatchMode=yes", target_ssh)
+        self.assertNotIn("sshpass", target_ssh)
+        self.assertEqual(inner[-1], "deploy@target_alias:/srv/data/")
+        for field, value in (
+            ("dest_host", "-option"),
+            ("dest_dir", "/"),
+            ("dest_dir", "/a/../b"),
+            ("dest_port", "65536"),
+            ("dest_user", "a;cmd"),
+        ):
+            with self.subTest(field=field, value=value), self.assertRaises(ValueError):
+                g.validate_profile({**p, field: value})
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
@@ -443,6 +551,61 @@ class ReportTests(unittest.TestCase):
 
 
 class GuiTests(unittest.TestCase):
+    def test_remote_mode_routes_confirmation_and_persists_destination(self):
+        self.app._show_settings()
+        for field, value in {
+            "direction": "remote",
+            "host": "source",
+            "remote_dir": "/srv/source",
+            "dest_host": "target",
+            "dest_user": "deploy",
+            "dest_port": "2224",
+            "dest_dir": "/srv/target",
+        }.items():
+            self.app.vars[field].set(value)
+        self.app.update()
+        self.assertTrue(self.app.destination_frame.winfo_ismapped())
+        self.assertTrue(all(widget.winfo_manager() == "" for widget in self.app.local_path_widgets))
+        self.assertIn("source:22:/srv/source", self.app.route_summary.get())
+        self.assertEqual(
+            self.app._target_description(self.app._settings()),
+            "deploy@target:2224:/srv/target",
+        )
+        self.assertTrue(self.app._save_profile())
+        saved, active, _ = g.load_profiles()
+        self.assertEqual(saved[active]["direction"], "remote")
+        self.assertEqual(saved[active]["dest_dir"], "/srv/target")
+        self.app.vars["remote_reverse"].set(True)
+        self.assertEqual(self.app._target_description(self.app._settings()), "source:22:/srv/source")
+        self.assertIn("deploy@target:2224:/srv/target", self.app.route_summary.get())
+        self.assertTrue(self.app._save_profile())
+        self.assertTrue(g.load_profiles()[0][active]["remote_reverse"])
+        self.app.preview_ok = True
+        self.app.vars["dest_host"].set("another-target")
+        self.assertFalse(self.app.preview_ok)
+        self.app.vars["direction"].set("upload")
+        self.app.update()
+        self.assertFalse(self.app.destination_frame.winfo_ismapped())
+        self.assertTrue(all(widget.winfo_manager() == "grid" for widget in self.app.local_path_widgets))
+
+    def test_both_remote_aliases_use_local_candidates_and_clear_their_own_overrides(self):
+        with patch.object(gui, "read_ssh_aliases", return_value=["host-a", "host-b"]):
+            self.app._refresh_ssh_aliases()
+        self.assertEqual(self.app.host_combo["values"], self.app.dest_host_combo["values"])
+        self.app.vars["host"].set("host-a")
+        self.app.password.set("a-password")
+        for field in ("dest_user", "dest_port", "dest_key_file", "dest_jump_host"):
+            self.app.vars[field].set("old-value")
+        self.app.dest_password.set("old-password")
+        self.app.dest_host_combo.current(1)
+        self.app._choose_dest_alias()
+        self.assertEqual(self.app.vars["dest_host"].get(), "host-b")
+        self.assertEqual(self.app.vars["host"].get(), "host-a")
+        self.assertEqual(self.app.password.get(), "a-password")
+        self.assertEqual(self.app.dest_password.get(), "")
+        self.assertTrue(all(self.app.vars[field].get() == ""
+                            for field in ("dest_user", "dest_port", "dest_key_file", "dest_jump_host")))
+
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
