@@ -43,22 +43,35 @@ def build_window(app):
     quick.pack(fill="x", pady=(0, 5))
     directions = ttk.Frame(quick)
     directions.pack(fill="x")
-    app.direction_radios = []
-    for label, value in [
-        ("↑ 本地 → 远程", "upload"),
-        ("↓ 远程 → 本地", "download"),
-        ("远程 → 远程", "remote"),
-    ]:
-        btn = ttk.Radiobutton(directions, text=label, variable=app.vars["direction"], value=value)
-        btn.pack(side="left", padx=(0, 12))
-        app.direction_radios.append(btn)
-    app.settings_button = ttk.Button(directions, text="⚙ 编辑任务设置", command=app._show_settings)
-    app.settings_button.pack(side="right")
+    for column in (1, 4):
+        directions.columnconfigure(column, weight=1)
+    ttk.Label(directions, text="源端").grid(row=0, column=0, padx=(0, 6))
+    app.source_combo = ttk.Combobox(
+        directions, textvariable=app.source_choice, state="readonly", width=20)
+    app.source_combo.grid(row=0, column=1, sticky="ew")
+    app.source_combo.bind("<<ComboboxSelected>>", app._select_source)
+    swap_button = ttk.Button(directions, text="⇄ 交换", command=app._swap_endpoints)
+    swap_button.grid(row=0, column=2, padx=8)
+    ttk.Label(directions, text="目标端").grid(row=0, column=3, padx=(0, 6))
+    app.target_combo = ttk.Combobox(
+        directions, textvariable=app.target_choice, state="readonly", width=20)
+    app.target_combo.grid(row=0, column=4, sticky="ew")
+    app.target_combo.bind("<<ComboboxSelected>>", app._select_target)
+    app.settings_button = ttk.Button(directions, text="管理端点 / 设置", command=app._show_settings)
+    app.settings_button.grid(row=0, column=5, padx=(8, 0))
+    paths = ttk.Frame(quick)
+    paths.pack(fill="x", pady=(5, 0))
+    for column in (1, 3):
+        paths.columnconfigure(column, weight=1)
+    ttk.Label(paths, text="源目录").grid(row=0, column=0, padx=(0, 6))
+    source_directory = ttk.Entry(paths, textvariable=app.source_dir)
+    source_directory.grid(row=0, column=1, sticky="ew", padx=(0, 12))
+    ttk.Label(paths, text="目标目录").grid(row=0, column=2, padx=(0, 6))
+    target_directory = ttk.Entry(paths, textvariable=app.target_dir)
+    target_directory.grid(row=0, column=3, sticky="ew")
+    app.config_widgets.extend([app.source_combo, app.target_combo, swap_button,
+                               source_directory, target_directory])
     app.remote_controls = ttk.Frame(quick)
-    for label, value in [("A → B", False), ("B → A", True)]:
-        button = ttk.Radiobutton(app.remote_controls, text=label, variable=app.vars["remote_reverse"], value=value)
-        button.pack(side="left", padx=(0, 12))
-        app.config_widgets.append(button)
     for label, value in [("经本机跳转", "bridge"), ("两端直连", "direct")]:
         button = ttk.Radiobutton(app.remote_controls, text=label, variable=app.vars["remote_route"], value=value)
         button.pack(side="left", padx=(0, 12))
@@ -82,10 +95,9 @@ def build_window(app):
     context = ttk.Frame(root, padding=(8, 5))
     context.pack(fill="x", pady=(0, 7))
     app.route_label = ttk.Label(
-        context, textvariable=app.route_summary, justify="left", foreground="#334155", wraplength=1050
+        context, textvariable=app.route_summary, justify="left", foreground="#334155", wraplength=0
     )
     app.route_label.pack(fill="x", anchor="w")
-    app.route_label.bind("<Configure>", lambda e: app.route_label.configure(wraplength=max(280, e.width - 20)))
 
     actions = ttk.Frame(root)
     actions.pack(fill="x", pady=(0, 7))
@@ -124,6 +136,11 @@ def _build_diff_tab(app):
     )
     ttk.Label(filters_bar, text="路径搜索").pack(side="left", padx=(12, 4))
     ttk.Entry(filters_bar, textvariable=app.search_var).pack(side="left", fill="x", expand=True)
+    ttk.Label(filters_bar, text="显示层级").pack(side="left", padx=(10, 4))
+    depth_combo = ttk.Combobox(filters_bar, textvariable=app.depth_choice,
+                               values=("全部", "1 层", "2 层", "3 层"), state="readonly", width=6)
+    depth_combo.pack(side="left")
+    depth_combo.bind("<<ComboboxSelected>>", app._apply_tree_depth)
     selection_bar = ttk.Frame(app.diff_tab)
     selection_bar.pack(fill="x", pady=(1, 4))
     app.select_visible_btn = ttk.Button(
@@ -136,7 +153,41 @@ def _build_diff_tab(app):
     app.selective_btn.pack(side="left", padx=(0, 10))
     ttk.Label(selection_bar, textvariable=app.selection_summary, foreground="#334155").pack(side="left")
     ttk.Label(app.diff_tab, textvariable=app.summary, foreground="#555").pack(anchor="w", pady=(0, 4))
-    tree_area = ttk.Frame(app.diff_tab)
+    browser = ttk.Panedwindow(app.diff_tab, orient="horizontal")
+    browser.pack(fill="both", expand=True)
+    navigation = ttk.Frame(browser, width=210)
+    browser.add(navigation, weight=0)
+    navigation.columnconfigure(0, weight=1)
+    navigation.rowconfigure(2, weight=1)
+    navigation_mode = ttk.Combobox(
+        navigation, textvariable=app.navigation_mode, values=("树形目录", "紧凑目录"), state="readonly", width=14,
+    )
+    navigation_mode.grid(row=0, column=0, columnspan=2, sticky="ew", padx=(0, 5), pady=(0, 4))
+    navigation_mode.bind("<<ComboboxSelected>>", app._rebuild_directory_navigation)
+    ttk.Entry(navigation, textvariable=app.directory_search).grid(
+        row=1, column=0, columnspan=2, sticky="ew", padx=(0, 5), pady=(0, 4))
+    ttk.Style().configure("CompactNav.Treeview", font=("Monospace", 9), rowheight=18)
+    app.directory_tree = ttk.Treeview(
+        navigation, columns=("compact",), displaycolumns=(), show="tree headings", selectmode="browse",
+    )
+    app.directory_tree.heading("#0", text="目录导航（上方可搜索）")
+    app.directory_tree.column("#0", width=210, minwidth=120)
+    app.directory_tree.column("compact", width=210, minwidth=120)
+    app.directory_tree.grid(row=2, column=0, sticky="nsew")
+    nav_scroll = ttk.Scrollbar(navigation, orient="vertical", command=app.directory_tree.yview)
+    nav_scroll.grid(row=2, column=1, sticky="ns")
+    app.directory_tree.configure(yscrollcommand=nav_scroll.set)
+    app.directory_tree.bind("<<TreeviewSelect>>", app._select_directory)
+    nav_horizontal = ttk.Scrollbar(navigation, orient="horizontal", command=app.directory_tree.xview)
+    nav_horizontal.grid(row=3, column=0, sticky="ew")
+    app.directory_tree.configure(xscrollcommand=nav_horizontal.set)
+    content = ttk.Frame(browser, padding=(7, 0, 0, 0))
+    browser.add(content, weight=1)
+    location = ttk.Frame(content)
+    location.pack(fill="x", pady=(0, 4))
+    ttk.Button(location, text="全部目录", command=app._show_all_directories).pack(side="left", padx=(0, 6))
+    ttk.Label(location, textvariable=app.current_directory).pack(side="left", fill="x", expand=True)
+    tree_area = ttk.Frame(content)
     tree_area.pack(fill="both", expand=True)
     tree_area.columnconfigure(0, weight=1)
     tree_area.rowconfigure(0, weight=1)
@@ -214,99 +265,40 @@ def _build_settings_tab(app):
     settings_canvas.bind("<Configure>", lambda e: settings_canvas.itemconfigure(settings_window, width=e.width))
     app.settings_canvas = settings_canvas
 
-    conn = ttk.LabelFrame(settings_body, text="SSH 连接（远程互传时为服务器 A）", padding=8)
-    conn.pack(fill="x", pady=(0, 8))
-    for c in (1, 3):
-        conn.columnconfigure(c, weight=1)
-    ttk.Label(conn, text="服务器 / SSH 别名").grid(row=0, column=0, sticky="w", padx=4, pady=3)
-    app.host_combo = ttk.Combobox(conn, textvariable=app.vars["host"], postcommand=app._refresh_ssh_aliases)
-    app.host_combo.grid(row=0, column=1, sticky="ew", padx=4)
-    app.host_combo.bind("<<ComboboxSelected>>", app._choose_ssh_alias)
-    app.config_widgets.append(app.host_combo)
-    _connection_field(app, conn, "SSH 用户", "user", 0, 2)
-    _connection_field(app, conn, "SSH 端口", "port", 1, 0)
-    ttk.Label(conn, text="密码（不保存）").grid(row=1, column=2, sticky="w", padx=4, pady=3)
-    pwd_entry = ttk.Entry(conn, textvariable=app.password, show="*")
-    pwd_entry.grid(row=1, column=3, sticky="ew", padx=4)
-    app.config_widgets.append(pwd_entry)
-    ttk.Label(conn, text="私钥文件（可选）").grid(row=2, column=0, sticky="w", padx=4, pady=3)
-    key_entry = ttk.Entry(conn, textvariable=app.vars["key_file"])
-    key_entry.grid(row=2, column=1, columnspan=2, sticky="ew", padx=4)
-    app.config_widgets.append(key_entry)
-    key_btn = ttk.Button(conn, text="选择私钥", command=app._browse_key)
-    key_btn.grid(row=2, column=3, sticky="w", padx=4)
-    app.config_widgets.append(key_btn)
-    ttk.Label(conn, text="跳板机（可选）").grid(row=3, column=0, sticky="w", padx=4, pady=3)
-    app.jump_combo = ttk.Combobox(conn, textvariable=app.vars["jump_host"], postcommand=app._refresh_ssh_aliases)
-    app.jump_combo.grid(row=3, column=1, sticky="ew", padx=4)
-    app.config_widgets.append(app.jump_combo)
-    ttk.Label(conn, text="例如 jump 或 ops@bastion:2222，多台用逗号分隔。", foreground="#666").grid(
-        row=3, column=2, columnspan=2, sticky="w", padx=4
-    )
+    endpoints = ttk.LabelFrame(settings_body, text="任务端点", padding=8)
+    endpoints.pack(fill="x", pady=(0, 8))
+    endpoint_actions = ttk.Frame(endpoints)
+    endpoint_actions.pack(fill="x")
+    app.endpoint_combo = ttk.Combobox(
+        endpoint_actions, textvariable=app.endpoint_choice, state="readonly", width=25)
+    app.endpoint_combo.pack(side="left", fill="x", expand=True, padx=(0, 8))
+    app.endpoint_combo.bind("<<ComboboxSelected>>", app._update_endpoint_summary)
+    app.config_widgets.append(app.endpoint_combo)
+    for label, command in [("添加远程", app._add_endpoint), ("编辑端点", app._edit_endpoint),
+                           ("删除端点", app._delete_endpoint)]:
+        button = ttk.Button(endpoint_actions, text=label, command=command)
+        button.pack(side="left", padx=(0, 4))
+        app.config_widgets.append(button)
+    ttk.Label(endpoints, textvariable=app.endpoint_summary, wraplength=900,
+              foreground="#334155").pack(fill="x", pady=(7, 4))
     ttk.Label(
-        conn,
-        text="可从下拉框选择 ~/.ssh/config 的别名。用户、端口、私钥和跳板机留空时继承 SSH 配置。",
-        foreground="#666",
-    ).grid(row=4, column=0, columnspan=4, sticky="w", padx=4)
+        endpoints,
+        text="一个任务可保存本机和多台远程。编辑端点设置连接和目录，再在主界面选择源端、目标端或交换方向。"
+             "各端点密码仅在本次运行中保留。",
+        wraplength=900, foreground="#666",
+    ).pack(fill="x", pady=(4, 0))
 
-    app.destination_frame = ttk.LabelFrame(settings_body, text="服务器 B（远程互传）", padding=8)
-    dest = app.destination_frame
-    for column in (1, 3):
-        dest.columnconfigure(column, weight=1)
-    ttk.Label(dest, text="地址 / SSH 别名").grid(row=0, column=0, sticky="w", padx=4)
-    app.dest_host_combo = ttk.Combobox(dest, textvariable=app.vars["dest_host"], postcommand=app._refresh_ssh_aliases)
-    app.dest_host_combo.grid(row=0, column=1, sticky="ew", padx=4)
-    app.dest_host_combo.bind("<<ComboboxSelected>>", app._choose_dest_alias)
-    app.config_widgets.append(app.dest_host_combo)
-    _connection_field(app, dest, "SSH 用户", "dest_user", 0, 2)
-    _connection_field(app, dest, "SSH 端口", "dest_port", 1, 0)
-    _connection_field(app, dest, "私钥文件（可选）", "dest_key_file", 2, 0)
-    ttk.Label(dest, text="跳板机（可选）").grid(row=2, column=2, sticky="w", padx=4, pady=3)
-    app.dest_jump_combo = ttk.Combobox(
-        dest, textvariable=app.vars["dest_jump_host"], postcommand=app._refresh_ssh_aliases
-    )
-    app.dest_jump_combo.grid(row=2, column=3, sticky="ew", padx=4)
-    app.config_widgets.append(app.dest_jump_combo)
-    ttk.Label(dest, text="密码（不保存）").grid(row=3, column=0, sticky="w", padx=4)
-    password_entry = ttk.Entry(dest, textvariable=app.dest_password, show="*")
-    password_entry.grid(row=3, column=1, sticky="ew", padx=4)
-    app.config_widgets.append(password_entry)
-    ttk.Label(
-        dest,
-        text="经本机跳转时，两端均使用本机 SSH 配置和认证。两端直连时，目标连接使用源服务器的 SSH 配置。",
-        foreground="#666",
-        wraplength=700,
-    ).grid(row=4, column=0, columnspan=4, sticky="w", padx=4)
-
-    paths = ttk.LabelFrame(settings_body, text="同步目录", padding=8)
-    app.paths_frame = paths
-    paths.pack(fill="x", pady=(0, 8))
-    paths.columnconfigure(1, weight=1)
-    local_label = ttk.Label(paths, text="本地目录")
-    local_label.grid(row=0, column=0, sticky="w", padx=4, pady=3)
-    local_entry = ttk.Entry(paths, textvariable=app.vars["local_dir"])
-    local_entry.grid(row=0, column=1, sticky="ew", padx=4)
-    app.config_widgets.append(local_entry)
-    local_btn = ttk.Button(paths, text="浏览", command=app._browse_local)
-    local_btn.grid(row=0, column=2, padx=4)
-    app.config_widgets.append(local_btn)
-    app.local_path_widgets = [local_label, local_entry, local_btn]
-    app.remote_path_label = ttk.Label(paths, text="远程目录")
-    app.remote_path_label.grid(row=1, column=0, sticky="w", padx=4, pady=3)
-    remote_entry = ttk.Entry(paths, textvariable=app.vars["remote_dir"])
-    remote_entry.grid(row=1, column=1, sticky="ew", padx=4)
-    app.config_widgets.append(remote_entry)
-    ttk.Label(paths, text="例如 /root/hil-serl", foreground="#777").grid(row=1, column=2, padx=4)
-    dest_label = ttk.Label(paths, text="服务器 B 目录")
-    dest_label.grid(row=2, column=0, sticky="w", padx=4, pady=3)
-    dest_entry = ttk.Entry(paths, textvariable=app.vars["dest_dir"])
-    dest_entry.grid(row=2, column=1, sticky="ew", padx=4)
-    app.config_widgets.append(dest_entry)
-    app.dest_path_widgets = [dest_label, dest_entry]
-
-    filters = ttk.LabelFrame(settings_body, text="排除规则（每行一个 rsync 模式；# 开头为注释）", padding=8)
+    filters = ttk.LabelFrame(settings_body, text="排除规则", padding=8)
     filters.pack(fill="x", pady=(0, 8))
-    app.exclude_text = scrolledtext.ScrolledText(filters, height=7, font=("Monospace", 10), undo=True)
+    filter_actions = ttk.Frame(filters)
+    filter_actions.pack(fill="x", pady=(0, 6))
+    ttk.Label(filter_actions, textvariable=app.exclude_summary, foreground="#666").pack(side="left")
+    edit_filters = ttk.Button(filter_actions, text="展开编辑…", command=app._edit_excludes)
+    edit_filters.pack(side="right")
+    app.config_widgets.append(edit_filters)
+    app.exclude_text = scrolledtext.ScrolledText(
+        filters, height=5, font=("Monospace", 10), undo=True, padx=8, pady=6,
+    )
     app.exclude_text.pack(fill="both", expand=True)
     app.exclude_text.bind("<<Modified>>", app._changed_excludes)
     app.config_widgets.append(app.exclude_text)
@@ -315,10 +307,3 @@ def _build_settings_tab(app):
     save_back_btn.pack(side="right", padx=(8, 0))
     app.config_widgets.append(save_back_btn)
     ttk.Button(config_actions, text="返回差异列表", command=lambda: app.tabs.select(app.diff_tab)).pack(side="right")
-
-
-def _connection_field(app, frame, label, var, row, col):
-    ttk.Label(frame, text=label).grid(row=row, column=col, sticky="w", padx=4, pady=3)
-    entry = ttk.Entry(frame, textvariable=app.vars[var])
-    entry.grid(row=row, column=col + 1, sticky="ew", padx=4)
-    app.config_widgets.append(entry)

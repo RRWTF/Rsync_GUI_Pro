@@ -76,7 +76,7 @@ class SyncRunner:
                 # 远程 rsync 从 SSH 标准输入读取清单，清单文件始终由本机管理。
                 filelist = (
                     temp_paths[stage_index - 1].open("rb")
-                    if mode == "selective" and profile["direction"] == "remote" and profile.get("remote_route", "bridge") == "direct"
+                    if mode == "selective" and validated["direction"] == "remote" and validated["remote_route"] == "direct"
                     else nullcontext(None)
                 )
                 with filelist as stdin:

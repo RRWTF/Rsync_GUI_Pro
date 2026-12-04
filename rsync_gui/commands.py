@@ -12,7 +12,7 @@ import tempfile
 from pathlib import Path
 
 from .diff import MARKER, selected_file_path
-from .profiles import get_patterns, remote_endpoints, sanitized_profile
+from .profiles import get_patterns, remote_endpoints, transfer_profile
 from .ssh import SSH_HOST, SSH_PORT, SSH_USER, ssh_argv, ssh_destination
 
 
@@ -43,7 +43,7 @@ def _validate_remote_directory(remote: str) -> None:
 
 def validate_profile(p: dict, password: str = "") -> dict:
     """Validate before invoking external commands, especially rsync remote syntax."""
-    p = sanitized_profile(p)
+    p = transfer_profile(p)
     host, user, port = p["host"].strip(), p["user"].strip(), p["port"].strip()
     jump_host = p["jump_host"].strip()
     local, remote = p["local_dir"].strip(), p["remote_dir"].strip()

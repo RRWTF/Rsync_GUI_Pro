@@ -62,6 +62,8 @@ def get_patterns(value: str) -> list[str]:
 
 
 def sanitized_profile(data: object) -> dict:
+    if isinstance(data, dict) and "endpoints" in data:
+        return task_profile(data)
     result = DEFAULT_PROFILE.copy()
     if isinstance(data, dict):
         for key, default in DEFAULT_PROFILE.items():
@@ -79,11 +81,95 @@ def sanitized_profile(data: object) -> dict:
     return result
 
 
+CONNECTION_FIELDS = ("host", "user", "port", "key_file", "jump_host")
+ENDPOINT_FIELDS = ("id", "name", "kind", "directory", *CONNECTION_FIELDS)
+TASK_OPTIONS = ("remote_route", "use_delete", "compare_mode", "excludes")
+
+
+def task_profile(data: dict) -> dict:
+    """! @brief 读取多端点任务，或把旧任务的连接和方向迁移成固定端点 ID。"""
+    options = sanitized_profile({key: data[key] for key in TASK_OPTIONS if key in data})
+    if "endpoints" not in data:
+        legacy = sanitized_profile(data)
+        endpoints = [{"id": "local", "name": "本机", "kind": "local", "directory": legacy["local_dir"]}]
+        for endpoint_id, name, prefix, directory in (
+            ("remote-a", "远程 A", "", "remote_dir"),
+            ("remote-b", "远程 B", "dest_", "dest_dir"),
+        ):
+            has_connection = any(legacy[prefix + field] for field in CONNECTION_FIELDS)
+            if prefix and legacy["direction"] != "remote" and not has_connection and not legacy[directory]:
+                continue
+            endpoint = {"id": endpoint_id, "name": name, "kind": "ssh", "directory": legacy[directory]}
+            endpoint.update({field: legacy[prefix + field] for field in CONNECTION_FIELDS})
+            endpoints.append(endpoint)
+        source, target = "local", "remote-a"
+        if legacy["direction"] == "download":
+            source, target = "remote-a", "local"
+        elif legacy["direction"] == "remote":
+            source, target = ("remote-b", "remote-a") if legacy["remote_reverse"] else ("remote-a", "remote-b")
+        return task_profile({**options, "endpoints": endpoints, "source_id": source, "target_id": target})
+    entries = data["endpoints"]
+    if not isinstance(entries, list) or len(entries) < 2:
+        raise ValueError("每个任务需要本机和至少一个远程端点。")
+    endpoints, ids, names = [], set(), set()
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise ValueError("端点配置格式错误。")
+        endpoint = {key: entry.get(key, "") for key in ENDPOINT_FIELDS}
+        if not all(isinstance(value, str) for value in endpoint.values()):
+            raise ValueError("端点配置字段必须是文本。")
+        if not endpoint["id"] or endpoint["id"] in ids:
+            raise ValueError("端点 ID 为空或重复。")
+        endpoint["name"] = endpoint["name"].strip()
+        if (not endpoint["name"] or len(endpoint["name"]) > 80
+                or any(ord(char) < 32 for char in endpoint["name"]) or endpoint["name"] in names):
+            raise ValueError("端点名称应为 1～80 个字符，且不重复、不含控制字符。")
+        if endpoint["kind"] not in ("local", "ssh"):
+            raise ValueError("端点类型必须是本机或 SSH。")
+        ids.add(endpoint["id"])
+        names.add(endpoint["name"])
+        endpoints.append(endpoint)
+    if sum(endpoint["kind"] == "local" for endpoint in endpoints) != 1:
+        raise ValueError("任务中必须有且仅有一个本机端点。")
+    source, target = data.get("source_id"), data.get("target_id")
+    if (not isinstance(source, str) or not isinstance(target, str)
+            or source not in ids or target not in ids or source == target):
+        raise ValueError("请选择两个不同且存在的源端和目标端。")
+    return {
+        **{key: options[key] for key in TASK_OPTIONS},
+        "endpoints": endpoints,
+        "source_id": source,
+        "target_id": target,
+    }
+
+
+def transfer_profile(data: dict) -> dict:
+    """! @brief 把选中的端点转换为现有执行链路的参数，供命令构建和后台执行共用。"""
+    if not isinstance(data, dict) or "endpoints" not in data:
+        return sanitized_profile(data)
+    task = task_profile(data)
+    endpoints = {endpoint["id"]: endpoint for endpoint in task["endpoints"]}
+    source, target = endpoints[task["source_id"]], endpoints[task["target_id"]]
+    result = {**DEFAULT_PROFILE, **{key: task[key] for key in TASK_OPTIONS}}
+    if source["kind"] == "local":
+        result.update(direction="upload", local_dir=source["directory"], remote_dir=target["directory"])
+        remote = target
+    elif target["kind"] == "local":
+        result.update(direction="download", local_dir=target["directory"], remote_dir=source["directory"])
+        remote = source
+    else:
+        result.update(direction="remote", remote_dir=source["directory"], dest_dir=target["directory"])
+        remote = source
+        result.update({"dest_" + field: target[field] for field in CONNECTION_FIELDS})
+    result.update({field: remote[field] for field in CONNECTION_FIELDS})
+    return result
+
+
 def remote_endpoints(p: dict) -> tuple[dict, dict]:
     """! @brief 按本次方向返回两端连接，保留任务中 A、B 的固定身份。"""
     source = {**p, "direction": "upload"}
     target = {**p, "direction": "upload"}
-    for field in ("host", "user", "port", "key_file", "jump_host"):
+    for field in CONNECTION_FIELDS:
         target[field] = p["dest_" + field]
     target["remote_dir"] = p["dest_dir"]
     return (target, source) if p["remote_reverse"] else (source, target)
@@ -120,7 +206,12 @@ def load_profiles() -> tuple[dict[str, dict], str, bool]:
 def persist_profiles(profiles: dict[str, dict], active: str) -> None:
     """Atomically save non-secret configuration with mode 0600."""
     APP_DIR.mkdir(parents=True, exist_ok=True)
-    data = {"schema": 2, "active": active, "profiles": profiles}
+    # 白名单清洗端点字段，避免临时密码进入持久化配置。
+    data = {
+        "schema": 3,
+        "active": active,
+        "profiles": {name: sanitized_profile(profile) for name, profile in profiles.items()},
+    }
     fd, filename = tempfile.mkstemp(prefix=".profiles-", suffix=".tmp", dir=APP_DIR)
     target_tmp = Path(filename)
     try:
