@@ -6,7 +6,7 @@ import tkinter as tk
 from tkinter import scrolledtext, ttk
 
 from .diff import STATUS_ALL
-from .profiles import COMPARE_LABELS, COMPARE_VALUES
+from .profiles import COMPARE_LABELS, COMPARE_VALUES, NAVIGATION_MODES
 
 
 def build_window(app):
@@ -108,8 +108,13 @@ def build_window(app):
     app.cancel_btn = ttk.Button(actions, text="停止任务", command=app.cancel, state="disabled")
     app.cancel_btn.pack(side="left", padx=(0, 8))
     ttk.Button(actions, text="导出差异 CSV", command=app._export_csv).pack(side="right")
-    app.progress = ttk.Progressbar(actions, mode="determinate", variable=app.pct, maximum=100, length=150)
-    app.progress.pack(side="right", padx=(8, 16))
+
+    footer = ttk.Frame(root)
+    footer.pack(side="bottom", fill="x", pady=(4, 0))
+    app.progress = ttk.Progressbar(footer, mode="determinate", variable=app.pct, maximum=100, length=150)
+    app.progress.pack(side="left", padx=(0, 8))
+    ttk.Label(footer, textvariable=app.progress_text).pack(side="left", padx=(0, 12))
+    ttk.Label(footer, textvariable=app.status).pack(side="left", fill="x", expand=True)
 
     tabs = ttk.Notebook(root)
     tabs.pack(fill="both", expand=True, pady=(0, 4))
@@ -124,7 +129,6 @@ def build_window(app):
     _build_diff_tab(app)
     _build_log_tab(app, log_tab)
     _build_settings_tab(app)
-    ttk.Label(root, textvariable=app.status).pack(anchor="w", pady=(4, 0))
 
 
 def _build_diff_tab(app):
@@ -137,10 +141,10 @@ def _build_diff_tab(app):
     ttk.Label(filters_bar, text="路径搜索").pack(side="left", padx=(12, 4))
     ttk.Entry(filters_bar, textvariable=app.search_var).pack(side="left", fill="x", expand=True)
     ttk.Label(filters_bar, text="显示层级").pack(side="left", padx=(10, 4))
-    depth_combo = ttk.Combobox(filters_bar, textvariable=app.depth_choice,
-                               values=("全部", "1 层", "2 层", "3 层"), state="readonly", width=6)
-    depth_combo.pack(side="left")
-    depth_combo.bind("<<ComboboxSelected>>", app._apply_tree_depth)
+    app.depth_combo = ttk.Combobox(filters_bar, textvariable=app.depth_choice,
+                                   values=("全部",), state="readonly", width=8)
+    app.depth_combo.pack(side="left")
+    app.depth_combo.bind("<<ComboboxSelected>>", app._apply_tree_depth)
     selection_bar = ttk.Frame(app.diff_tab)
     selection_bar.pack(fill="x", pady=(1, 4))
     app.select_visible_btn = ttk.Button(
@@ -160,10 +164,10 @@ def _build_diff_tab(app):
     navigation.columnconfigure(0, weight=1)
     navigation.rowconfigure(2, weight=1)
     navigation_mode = ttk.Combobox(
-        navigation, textvariable=app.navigation_mode, values=("树形目录", "紧凑目录"), state="readonly", width=14,
+        navigation, textvariable=app.navigation_mode, values=NAVIGATION_MODES, state="readonly", width=14,
     )
     navigation_mode.grid(row=0, column=0, columnspan=2, sticky="ew", padx=(0, 5), pady=(0, 4))
-    navigation_mode.bind("<<ComboboxSelected>>", app._rebuild_directory_navigation)
+    navigation_mode.bind("<<ComboboxSelected>>", app._change_navigation_mode)
     ttk.Entry(navigation, textvariable=app.directory_search).grid(
         row=1, column=0, columnspan=2, sticky="ew", padx=(0, 5), pady=(0, 4))
     ttk.Style().configure("CompactNav.Treeview", font=("Monospace", 9), rowheight=18)

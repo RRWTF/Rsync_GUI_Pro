@@ -10,6 +10,8 @@ from pathlib import Path
 APP_DIR = Path(os.environ.get("XDG_CONFIG_HOME", str(Path.home() / ".config"))) / "rsync-gui"
 PROFILES_FILE = APP_DIR / "profiles.json"
 OLD_CONFIG_FILE = APP_DIR / "config.json"
+UI_FILE = APP_DIR / "ui.json"
+NAVIGATION_MODES = ("树形目录", "紧凑目录")
 
 DEFAULT_EXCLUDES = "\n".join(
     [
@@ -205,14 +207,37 @@ def load_profiles() -> tuple[dict[str, dict], str, bool]:
 
 def persist_profiles(profiles: dict[str, dict], active: str) -> None:
     """Atomically save non-secret configuration with mode 0600."""
-    APP_DIR.mkdir(parents=True, exist_ok=True)
     # 白名单清洗端点字段，避免临时密码进入持久化配置。
     data = {
         "schema": 3,
         "active": active,
         "profiles": {name: sanitized_profile(profile) for name, profile in profiles.items()},
     }
-    fd, filename = tempfile.mkstemp(prefix=".profiles-", suffix=".tmp", dir=APP_DIR)
+    _persist_config(PROFILES_FILE, data)
+
+
+def load_navigation_mode() -> str:
+    """! @brief 恢复应用级目录类别，跨任务沿用用户上次选择。"""
+    if not UI_FILE.exists():
+        return NAVIGATION_MODES[0]
+    try:
+        data = json.loads(UI_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"无法读取 {UI_FILE}：{exc}") from exc
+    mode = data.get("navigation_mode") if isinstance(data, dict) else None
+    return mode if mode in NAVIGATION_MODES else NAVIGATION_MODES[0]
+
+
+def persist_navigation_mode(mode: str) -> None:
+    """! @brief 立即保存用户选择，避免界面偏好依赖任务的保存时机。"""
+    if mode not in NAVIGATION_MODES:
+        raise ValueError("不支持的目录类别。")
+    _persist_config(UI_FILE, {"navigation_mode": mode})
+
+
+def _persist_config(target: Path, data: dict) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    fd, filename = tempfile.mkstemp(prefix=f".{target.stem}-", suffix=".tmp", dir=target.parent)
     target_tmp = Path(filename)
     try:
         os.chmod(target_tmp, 0o600)
@@ -221,7 +246,7 @@ def persist_profiles(profiles: dict[str, dict], active: str) -> None:
             f.write("\n")
             f.flush()
             os.fsync(f.fileno())
-        os.replace(target_tmp, PROFILES_FILE)
+        os.replace(target_tmp, target)
     finally:
         try:
             target_tmp.unlink(missing_ok=True)
