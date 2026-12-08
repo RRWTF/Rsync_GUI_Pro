@@ -39,6 +39,22 @@ bash install_rsync_gui_pro.sh
 
 请保留源码目录结构，将安装脚本、`rsync_gui_pro.py`、`rsync_gui/` 目录和图标放在一起。安装脚本不安装系统依赖。
 
+### macOS 应用安装
+
+项目提供 macOS 用户级 `.app` 打包脚本，需要可运行 Tkinter 的 Python 3.10 及以上版本、rsync 3.1.0 及以上版本和 SSH。安装脚本会检查依赖，但不自动安装依赖。密码认证另外需要 `sshpass`。
+
+在项目目录运行：
+
+```bash
+bash install_macos.sh
+```
+
+如需选择特定 Python，可运行 `PYTHON_BIN=/完整路径/python3 bash install_macos.sh`。新版 rsync 需位于安装时的 `PATH` 中。
+
+安装后在 Finder 中前往 `~/Applications`（用户目录下的“应用程序”），双击 `Rsync GUI Pro.app`；右击程序坞图标，选择“选项 → 在程序坞中保留”。应用包含源码和图标，启动时使用安装时选定的 Python 和 rsync，无需打开终端；请保留对应依赖。此方式用于本机安装，未包含 Python 运行时，也未进行分发签名和公证。
+
+启动日志位于 `~/Library/Logs/Rsync GUI Pro/launch.log`。更新前先退出应用并移走旧 `.app`，再运行安装脚本。删除 `.app` 即可卸载应用，任务配置和历史日志保留，位置见下文。macOS 完整 GUI 和远程传输仍需实际验证。
+
 ## 使用
 
 1. 新建任务，进入“管理端点 / 设置”。选择初始远程端点并点击“编辑端点”，或用“添加远程”加入更多服务器。每个端点分别设置名称、目录及 SSH 连接；编辑本机端点可选择本地目录。
