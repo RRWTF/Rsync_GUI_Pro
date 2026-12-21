@@ -33,7 +33,9 @@ def build_window(app):
         ("保存任务", app._save_profile),
     ]:
         button = ttk.Button(top, text=label, command=command)
-        button.grid(row=0, column=2 + len(app.manage_buttons), padx=(4, 0))
+        column = 2 + len(app.manage_buttons)
+        top.columnconfigure(column, uniform="task_buttons")
+        button.grid(row=0, column=column, sticky="ew", padx=(4, 0))
         app.manage_buttons.append(button)
 
     transfer = ttk.Menubutton(top, text="导入/导出")
