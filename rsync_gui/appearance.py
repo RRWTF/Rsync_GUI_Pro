@@ -26,7 +26,7 @@ def configure_appearance(app):
                     rowheight=max(rowheight, app.mono_font.metrics("linespace") + 8))
     style.configure("Title.TLabel", font=app.title_font)
     style.configure("Muted.TLabel", foreground=app.muted_color)
-    style.configure("TButton", padding=(9, 1))
+    style.configure("TButton", padding=(0 if app.is_macos else 9, 1))
     style.configure("TNotebook.Tab", padding=(12, 2))
     width = min(1180, app.winfo_screenwidth() - 80)
     height = min(800, app.winfo_screenheight() - 100)
@@ -46,10 +46,10 @@ def wrapping_label(parent, **kwargs):
 
 
 def bind_settings_scroll(app, canvas):
-    """只在设置页的空白和说明文字上接管滚轮，保留文本框的独立滚动。"""
+    """只让端点列表响应其所在区域的滚轮。"""
     def scroll(event):
         widget = event.widget
-        while widget is not None and widget is not app.settings_tab:
+        while widget is not None and widget is not canvas:
             if isinstance(widget, (tk.Text, ttk.Combobox, ttk.Treeview)):
                 return
             widget = getattr(widget, "master", None)

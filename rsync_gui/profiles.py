@@ -26,6 +26,7 @@ DEFAULT_EXCLUDES = "\n".join(
         "log/",
         ".venv/",
         ".agents/",
+        ".ruff_cache/",
         "__pycache__/",
         "*.egg-info/",
         "rsync_*",
@@ -138,21 +139,31 @@ def task_profile(data: dict) -> dict:
     if (not isinstance(source, str) or not isinstance(target, str)
             or source not in ids or target not in ids or source == target):
         raise ValueError("请选择两个不同且存在的源端和目标端。")
+    targets = data.get("target_ids", [target])
+    if (not isinstance(targets, list) or not targets or targets[0] != target
+            or any(not isinstance(k, str) or k not in ids or k == source for k in targets)
+            or len(set(targets)) != len(targets)):
+        raise ValueError("目标列表无效，请选择不同于源端的目标。")
     return {
         **{key: options[key] for key in TASK_OPTIONS},
         "endpoints": endpoints,
         "source_id": source,
         "target_id": target,
+        "target_ids": list(targets),
     }
 
 
-def transfer_profile(data: dict) -> dict:
+def transfer_profile(data: dict, target_id: str | None = None) -> dict:
     """! @brief 把选中的端点转换为现有执行链路的参数，供命令构建和后台执行共用。"""
     if not isinstance(data, dict) or "endpoints" not in data:
         return sanitized_profile(data)
     task = task_profile(data)
     endpoints = {endpoint["id"]: endpoint for endpoint in task["endpoints"]}
-    source, target = endpoints[task["source_id"]], endpoints[task["target_id"]]
+    if target_id is None:
+        target_id = task["target_id"]
+    if target_id not in task["target_ids"]:
+        raise ValueError("目标未选中。")
+    source, target = endpoints[task["source_id"]], endpoints[target_id]
     result = {**DEFAULT_PROFILE, **{key: task[key] for key in TASK_OPTIONS}}
     if source["kind"] == "local":
         result.update(direction="upload", local_dir=source["directory"], remote_dir=target["directory"])
@@ -176,6 +187,28 @@ def remote_endpoints(p: dict) -> tuple[dict, dict]:
         target[field] = p["dest_" + field]
     target["remote_dir"] = p["dest_dir"]
     return (target, source) if p["remote_reverse"] else (source, target)
+
+
+def export_task(path: Path, name: str, task: dict) -> None:
+    if path.resolve() in {p.resolve() for p in (PROFILES_FILE, OLD_CONFIG_FILE, UI_FILE)}:
+        raise ValueError("请选择任务配置目录以外的导出文件。")
+    _persist_config(path, {"format": "rsync-gui-task-v1", "name": name, "task": task_profile(task)})
+
+
+def read_task(path: Path) -> tuple[str, dict]:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or data.get("format") != "rsync-gui-task-v1":
+        raise ValueError("请选择由“导出任务”生成的 JSON 文件。")
+    name, task = data.get("name"), data.get("task")
+    if (not isinstance(name, str) or not name.strip() or len(name) > 80
+            or any(c in "/\\" or not c.isprintable() for c in name)):
+        raise ValueError("任务名称无效。")
+    if not isinstance(task, dict) or "endpoints" not in task:
+        raise ValueError("缺少任务端点。")
+    clean = task_profile(task)
+    if any(type(task.get(k)) is not type(clean[k]) or task[k] != clean[k] for k in TASK_OPTIONS):
+        raise ValueError("任务选项缺失或无效。")
+    return name.strip(), clean
 
 
 def load_profiles() -> tuple[dict[str, dict], str, bool]:

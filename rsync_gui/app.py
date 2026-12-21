@@ -13,12 +13,14 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog
 
 from . import profiles
+from .batch import TargetBatch
 from .appearance import configure_appearance
 from .commands import build_rsync, make_selection_jobs
 from .diff import STATUS_ALL, bytes_label, selected_file_path
-from .layout import build_window
+from .layout import build_window, refresh_endpoint_rows
 from .endpoints import EndpointDialog
 from .excludes import ExcludeDialog
+from .rule_groups import unique_rules
 from .profiles import (
     COMPARE_LABELS,
     COMPARE_VALUES,
@@ -81,11 +83,12 @@ class SyncApp(tk.Tk):
         self.endpoints = {}
         self.endpoint_passwords = {}
         self.source_id = ""
-        self.target_id = ""
+        self.target_ids = []
+        self.failed_targets = []
+        self.preview_targets = []
+        self.batch = None
         self.source_choice = tk.StringVar()
         self.target_choice = tk.StringVar()
-        self.endpoint_choice = tk.StringVar()
-        self.endpoint_summary = tk.StringVar()
         self.source_dir = tk.StringVar()
         self.target_dir = tk.StringVar()
         self.profiles = {}
@@ -133,23 +136,31 @@ class SyncApp(tk.Tk):
         else:
             self.status.set("已选择快速比较：根据文件大小和修改时间判断是否传输。")
 
+    @property
+    def target_id(self):
+        return self.target_ids[0]
+
+    def _target_names(self, keys):
+        return "、".join(self.endpoints[k]["name"] for k in keys)
+
+    def _target_state(self):
+        multi = len(self.target_ids) > 1
+        self.swap_button.configure(state="disabled" if self.running or multi else "normal")
+        self.target_entry.configure(state="disabled" if self.running else "readonly" if multi else "normal")
+
     def _refresh_endpoint_choices(self):
         loading = self._loading
         self._loading = True
         try:
             self.source_combo.configure(values=[endpoint["name"] for endpoint in self.endpoints.values()])
-            self.target_combo.configure(values=[
-                endpoint["name"] for key, endpoint in self.endpoints.items() if key != self.source_id
-            ])
-            self.endpoint_combo.configure(values=[endpoint["name"] for endpoint in self.endpoints.values()])
+            multi = len(self.target_ids) > 1
+            self._target_state()
             self.source_choice.set(self.endpoints[self.source_id]["name"])
-            self.target_choice.set(self.endpoints[self.target_id]["name"])
+            label = f"已选 {len(self.target_ids)} 个目标" if multi else self.endpoints[self.target_id]["name"]
+            self.target_choice.set(label + "  ▾")
             self.source_dir.set(self.endpoints[self.source_id]["directory"])
-            self.target_dir.set(self.endpoints[self.target_id]["directory"])
-            if self.endpoint_choice.get() not in self.endpoint_combo["values"]:
-                remote_id = self.target_id if self.endpoints[self.source_id]["kind"] == "local" else self.source_id
-                self.endpoint_choice.set(self.endpoints[remote_id]["name"])
-            self._update_endpoint_summary()
+            self.target_dir.set("使用各目标端点的目录" if multi else self.endpoints[self.target_id]["directory"])
+            refresh_endpoint_rows(self)
         finally:
             self._loading = loading
 
@@ -158,25 +169,23 @@ class SyncApp(tk.Tk):
             return
         selected = next(key for key, endpoint in self.endpoints.items()
                         if endpoint["name"] == self.source_choice.get())
-        # 选择当前目标作为源端时交换两端，避免产生相同端点的传输。
-        if selected == self.target_id:
-            self.target_id = self.source_id
+        if selected in self.target_ids:
+            self.target_ids = [k for k in self.target_ids if k != selected] or [self.source_id]
         self.source_id = selected
         self._refresh_endpoint_choices()
         self._changed_value()
 
-    def _select_target(self, _event=None):
-        if self.running:
+    def _select_targets(self, keys):
+        if self.running or not keys or keys == self.target_ids:
             return
-        self.target_id = next(key for key, endpoint in self.endpoints.items()
-                              if endpoint["name"] == self.target_choice.get())
+        self.target_ids = list(keys)
         self._refresh_endpoint_choices()
         self._changed_value()
 
     def _swap_endpoints(self):
-        if self.running:
+        if self.running or len(self.target_ids) != 1:
             return
-        self.source_id, self.target_id = self.target_id, self.source_id
+        self.source_id, self.target_ids = self.target_id, [self.source_id]
         self._refresh_endpoint_choices()
         self._changed_value()
 
@@ -184,8 +193,10 @@ class SyncApp(tk.Tk):
         if self._loading:
             return
         self.endpoints[self.source_id]["directory"] = self.source_dir.get()
-        self.endpoints[self.target_id]["directory"] = self.target_dir.get()
-        self._update_endpoint_summary()
+        if len(self.target_ids) == 1:
+            self.endpoints[self.target_id]["directory"] = self.target_dir.get()
+        for key in (self.source_id, self.target_id):
+            self.endpoint_labels[key].configure(text=self._endpoint_description(self.endpoints[key]))
         self._changed_value()
 
     def _endpoint_description(self, endpoint):
@@ -198,35 +209,49 @@ class SyncApp(tk.Tk):
                 connection += "（经 " + endpoint["jump_host"] + "）"
         return f'{endpoint["name"]}（{connection}）  {endpoint["directory"] or "（未设置目录）"}'
 
-    def _update_endpoint_summary(self, _event=None):
-        endpoint = next((endpoint for endpoint in self.endpoints.values()
-                         if endpoint["name"] == self.endpoint_choice.get()), None)
-        self.endpoint_summary.set(self._endpoint_description(endpoint) if endpoint else "")
+    def _update_endpoint_buttons(self):
+        for key, (edit, duplicate, delete) in self.endpoint_buttons.items():
+            protected = self.endpoints[key]["kind"] == "local" or len(self.endpoints) <= 2
+            edit.configure(state="disabled" if self.running else "normal")
+            duplicate.configure(state="disabled" if self.running or self.endpoints[key]["kind"] == "local" else "normal")
+            delete.configure(state="disabled" if self.running or protected else "normal")
 
-    def _add_endpoint(self):
+    def _add_endpoint(self, copy_from=None):
         if self.running:
             return
         names = {endpoint["name"] for endpoint in self.endpoints.values()}
-        number = 1
-        while f"远程 {number}" in names:
-            number += 1
-        endpoint = {field: "" for field in profiles.ENDPOINT_FIELDS}
-        endpoint.update(id=uuid.uuid4().hex, name=f"远程 {number}", kind="ssh")
+        if copy_from is None:
+            endpoint = {field: "" for field in profiles.ENDPOINT_FIELDS}
+            number = 1
+            while f"远程 {number}" in names:
+                number += 1
+            name = f"远程 {number}"
+        else:
+            source = self.endpoints.get(copy_from)
+            if not source or source["kind"] != "ssh":
+                return
+            endpoint = source.copy()
+            number = 1
+            while True:
+                suffix = "-副本" if number == 1 else f"-副本{number}"
+                name = source["name"][:80 - len(suffix)] + suffix
+                if name not in names:
+                    break
+                number += 1
+        endpoint.update(id=uuid.uuid4().hex, name=name, kind="ssh")
         dialog = EndpointDialog(self, endpoint, names)
         if dialog.result is None:
             return
         endpoint, password = dialog.result
         self.endpoints[endpoint["id"]] = endpoint
         self.endpoint_passwords[endpoint["id"]] = password
-        self.endpoint_choice.set(endpoint["name"])
         self._refresh_endpoint_choices()
         self._changed_value()
 
-    def _edit_endpoint(self):
-        if self.running:
+    def _edit_endpoint(self, key):
+        if self.running or key not in self.endpoints:
             return
-        endpoint = next(endpoint for endpoint in self.endpoints.values()
-                        if endpoint["name"] == self.endpoint_choice.get())
+        endpoint = self.endpoints[key]
         names = {other["name"] for other in self.endpoints.values() if other["id"] != endpoint["id"]}
         dialog = EndpointDialog(self, endpoint, names, self.endpoint_passwords.get(endpoint["id"], ""))
         if dialog.result is None:
@@ -234,32 +259,32 @@ class SyncApp(tk.Tk):
         endpoint, password = dialog.result
         self.endpoints[endpoint["id"]] = endpoint
         self.endpoint_passwords[endpoint["id"]] = password
-        self.endpoint_choice.set(endpoint["name"])
         self._refresh_endpoint_choices()
         self._changed_value()
 
-    def _delete_endpoint(self):
-        if self.running:
+    def _delete_endpoint(self, key):
+        if self.running or key not in self.endpoints:
             return
-        endpoint = next(endpoint for endpoint in self.endpoints.values()
-                        if endpoint["name"] == self.endpoint_choice.get())
+        endpoint = self.endpoints[key]
         if endpoint["kind"] == "local" or len(self.endpoints) <= 2:
             messagebox.showinfo("保留必要端点", "任务需要保留本机和至少一个远程端点。")
             return
         if not messagebox.askyesno("删除端点", f'从此任务中移除端点“{endpoint["name"]}”？', default="no"):
             return
-        key = endpoint["id"]
         del self.endpoints[key]
         self.endpoint_passwords.pop(key, None)
+        self.target_ids = [k for k in self.target_ids if k != key]
         if self.source_id == key:
-            self.source_id = next(key for key in self.endpoints if key != self.target_id)
-        if self.target_id == key:
-            self.target_id = next(key for key in self.endpoints if key != self.source_id)
+            self.source_id = next((k for k in self.endpoints if k not in self.target_ids), None)
+            if self.source_id is None:
+                self.source_id = self.target_ids.pop(0)
+        if not self.target_ids:
+            self.target_ids = [next(k for k in self.endpoints if k != self.source_id)]
         self._refresh_endpoint_choices()
         self._changed_value()
 
-    def _transfer_passwords(self):
-        source, target = self.endpoints[self.source_id], self.endpoints[self.target_id]
+    def _transfer_passwords(self, key=None):
+        source, target = self.endpoints[self.source_id], self.endpoints[key or self.target_id]
         remote = target if source["kind"] == "local" else source
         password = self.endpoint_passwords.get(remote["id"], "")
         destination_password = (self.endpoint_passwords.get(target["id"], "")
@@ -275,7 +300,7 @@ class SyncApp(tk.Tk):
 
     def _update_route_summary(self):
         source, target = self.endpoints[self.source_id], self.endpoints[self.target_id]
-        if source["kind"] == target["kind"] == "ssh":
+        if source["kind"] == "ssh" and any(self.endpoints[k]["kind"] == "ssh" for k in self.target_ids):
             self.remote_controls.pack(fill="x", pady=(4, 0))
         else:
             self.remote_controls.pack_forget()
@@ -284,7 +309,7 @@ class SyncApp(tk.Tk):
         compare = COMPARE_LABELS[p["compare_mode"]]
         self.exclude_summary.set(f'{len(get_patterns(p["excludes"]))} 条规则')
         self.route_summary.set(
-            f'{source["name"]} → {target["name"]} · '
+            f'{source["name"]} → {self._target_names(self.target_ids)} · '
             f'排除 {len(get_patterns(p["excludes"]))} 条规则 · {safeguard} · {compare}'
         )
         self.route_label.configure(foreground=self.danger_color if p["use_delete"] else self.detail_color)
@@ -295,24 +320,19 @@ class SyncApp(tk.Tk):
             self._update_route_summary()
             self._invalidate(clear_preview=True)
 
-    def _changed_excludes(self, _=None):
-        if self.exclude_text.edit_modified():
-            self.exclude_text.edit_modified(False)
-            self._changed_value()
+    def _set_excludes(self, text):
+        if self.running or self.exclude_rules == text:
+            return
+        self.exclude_rules = text
+        self.rule_groups.refresh()
+        self._changed_value()
 
     def _edit_excludes(self):
         if self.running:
             return
-        current = self.exclude_text.get("1.0", "end-1c")
-        dialog = ExcludeDialog(self, current)
-        if dialog.result is None or dialog.result == current:
-            return
-        self.exclude_text.edit_separator()
-        self.exclude_text.delete("1.0", "end")
-        self.exclude_text.insert("1.0", dialog.result)
-        self.exclude_text.edit_separator()
-        self.exclude_text.edit_modified(False)
-        self._changed_value()
+        dialog = ExcludeDialog(self, self.exclude_rules)
+        if dialog.result is not None and dialog.result != self.exclude_rules:
+            self._set_excludes(unique_rules(dialog.result))
 
     def _invalidate(self, clear_preview=False):
         self.preview_ok = False
@@ -321,22 +341,25 @@ class SyncApp(tk.Tk):
         self._update_checked_summary()
         self._refresh_select_controls()
         self.sync_btn.configure(state="disabled")
-        if clear_preview and self.diff_records:
+        if clear_preview and (self.diff_records or self.preview_targets or self.failed_targets):
             self.diff_records.clear()
             self.tree.delete(*self.tree.get_children())
             self.summary.set("设置已修改，请重新预览差异。")
         if clear_preview:
+            self.failed_targets = []
+            self.preview_targets = []
             self._reset_directory_navigation()
 
     def _settings(self) -> dict:
         result = {name: var.get() for name, var in self.vars.items()}
         result.update(endpoints=[endpoint.copy() for endpoint in self.endpoints.values()],
-                      source_id=self.source_id, target_id=self.target_id)
-        result["excludes"] = self.exclude_text.get("1.0", "end-1c")
+                      source_id=self.source_id, target_id=self.target_id, target_ids=list(self.target_ids))
+        result["excludes"] = self.exclude_rules
         return result
 
     def _signature(self):
-        return (json.dumps(self._settings(), sort_keys=True, ensure_ascii=False), *self._transfer_passwords())
+        return (json.dumps(self._settings(), sort_keys=True, ensure_ascii=False),
+                tuple(self._transfer_passwords(k) for k in self.target_ids))
 
     def _refresh_profiles(self):
         self.profile_combo.configure(values=list(self.profiles))
@@ -347,15 +370,15 @@ class SyncApp(tk.Tk):
         self.profile_var.set(name)
         profile = profiles.task_profile(self.profiles[name])
         self.endpoints = {endpoint["id"]: endpoint for endpoint in profile["endpoints"]}
-        self.source_id, self.target_id = profile["source_id"], profile["target_id"]
+        self.source_id, self.target_ids = profile["source_id"], profile["target_ids"]
         self.endpoint_passwords = {}
         self._refresh_endpoint_choices()
         for key, var in self.vars.items():
             var.set(profile[key])
         self.compare_choice.set(COMPARE_LABELS[profile["compare_mode"]])
-        self.exclude_text.delete("1.0", "end")
-        self.exclude_text.insert("1.0", profile["excludes"])
-        self.exclude_text.edit_modified(False)
+        self.exclude_rules = profile["excludes"]
+        self.rule_groups.refresh()
+        self.rule_groups.canvas.yview_moveto(0)
         self.dirty = False
         self._loading = False
         self._invalidate(clear_preview=True)
@@ -418,6 +441,85 @@ class SyncApp(tk.Tk):
             messagebox.showerror("名称重复", "该任务名称已存在。")
             return None
         return name
+
+    def _export_task(self):
+        if self.running:
+            return
+        path = filedialog.asksaveasfilename(
+            parent=self, title="导出当前任务", initialfile=self.active_name + ".json",
+            defaultextension=".json", filetypes=[("任务文件", "*.json")])
+        if not path:
+            return
+        try:
+            profiles.export_task(Path(path), self.active_name, self._settings())
+        except (OSError, ValueError) as exc:
+            messagebox.showerror("导出失败", str(exc), parent=self)
+            return
+        self.status.set(f"已导出任务：{path}（不含密码和私钥内容）")
+
+    def _confirm_import_directory(self, name, task):
+        local = next(e for e in task["endpoints"] if e["kind"] == "local")
+        previous = ""
+        if name in self.profiles:
+            saved = profiles.task_profile(self.profiles[name])
+            previous = next(e["directory"] for e in saved["endpoints"] if e["kind"] == "local")
+        if local["id"] not in (task["source_id"], *task["target_ids"]):
+            # Remote-to-remote tasks do not need a local path on this device.
+            local["directory"] = previous
+            return True
+        candidate = previous or local["directory"]
+        if candidate:
+            origin = "本机已有" if previous else "导出文件中的"
+            keep = messagebox.askyesnocancel(
+                "确认本机目录", f"任务“{name}”是否使用{origin}目录？\n{candidate}\n\n"
+                "选择“否”可重新选择目录，选择“取消”将停止导入。",
+                default="yes" if previous else "no", parent=self)
+            if keep is None:
+                return False
+            if keep:
+                local["directory"] = candidate
+                return True
+        directory = filedialog.askdirectory(parent=self, title=f"为“{name}”选择本机目录")
+        if not directory:
+            return False
+        local["directory"] = directory
+        return True
+
+    def _import_task(self):
+        if self.running:
+            return
+        path = filedialog.askopenfilename(parent=self, title="导入任务", filetypes=[("任务文件", "*.json")])
+        if not path:
+            return
+        try:
+            name, task = profiles.read_task(Path(path))
+        except (OSError, ValueError, RecursionError) as exc:
+            messagebox.showerror("导入失败", str(exc), parent=self)
+            return
+        if name in self.profiles:
+            overwrite = messagebox.askyesnocancel(
+                "任务已存在", f"是否覆盖本机任务“{name}”？\n选择“否”可改名导入。",
+                default="cancel", parent=self)
+            if overwrite is None:
+                return
+            if not overwrite:
+                name = self._ask_name("改名导入", name[:77] + "-导入")
+                if not name:
+                    return
+        if not self._prompt_unsaved():
+            return
+        if not self._confirm_import_directory(name, task):
+            return
+        merged = {**self.profiles, name: task}
+        try:
+            profiles.persist_profiles(merged, name)
+        except OSError as exc:
+            messagebox.showerror("导入失败", str(exc), parent=self)
+            return
+        self.profiles = merged
+        self._refresh_profiles()
+        self._select_profile(name)
+        self.status.set(f"已导入“{name}”。请核对本地目录、SSH 私钥路径和删除选项后重新预览。")
 
     def _new_profile(self):
         if self.running or not self._prompt_unsaved():
@@ -541,6 +643,7 @@ class SyncApp(tk.Tk):
 
     def _set_running(self, value):
         self.running = value
+        self.rule_groups.set_running(value)
         self.preview_btn.configure(state="disabled" if value else "normal")
         self.cancel_btn.configure(state="normal" if value else "disabled")
         for w in self.manage_buttons:
@@ -549,13 +652,17 @@ class SyncApp(tk.Tk):
             w.configure(state="disabled" if value else "normal")
         self.compare_combo.configure(state="disabled" if value else "readonly")
         self.profile_combo.configure(state="disabled" if value else "readonly")
-        for combo in (self.source_combo, self.target_combo, self.endpoint_combo):
-            combo.configure(state="disabled" if value else "readonly")
+        self._update_endpoint_buttons()
+        self.source_combo.configure(state="disabled" if value else "readonly")
+        self._target_state()
         self.sync_btn.configure(state="disabled")
         self._refresh_select_controls()
 
     def preview(self):
         if self.running:
+            return
+        if len(self.target_ids) > 1:
+            TargetBatch(self, "preview").start()
             return
         profile = profiles.transfer_profile(self._settings())
         password, dest_password = self._transfer_passwords()
@@ -587,6 +694,9 @@ class SyncApp(tk.Tk):
             return
         if self.running or not self.preview_ok or self.preview_signature != self._signature():
             messagebox.showwarning("需要预览", "任务内容已改变或预览未成功，请重新预览。")
+            return
+        if len(self.target_ids) > 1:
+            TargetBatch(self, "sync").start()
             return
         profile = profiles.transfer_profile(self._settings())
         password, dest_password = self._transfer_passwords()
@@ -745,6 +855,9 @@ class SyncApp(tk.Tk):
         if not selected:
             messagebox.showinfo("未选择文件", "请在差异表中点击文件行进行勾选。")
             return
+        if len(self.target_ids) > 1:
+            TargetBatch(self, "selective", selected).start()
+            return
         profile = profiles.transfer_profile(self._settings())
         password, dest_password = self._transfer_passwords()
         target = self._target_description()
@@ -786,6 +899,12 @@ class SyncApp(tk.Tk):
             temp_paths=temp_paths,
         )
 
+    def _show_preview_rows(self):
+        self._refresh_depth_choices()
+        self._rebuild_directory_navigation()
+        self._render_rows()
+        self._update_summary()
+
     def _drain(self):
         try:
             for _ in range(180):
@@ -794,6 +913,9 @@ class SyncApp(tk.Tk):
                 except queue.Empty:
                     break
                 kind = msg[0]
+                if self.batch is not None and kind != "log":
+                    self.batch.handle(msg)
+                    continue
                 if kind == "log":
                     self._log(msg[1])
                 elif kind == "rows":
@@ -816,10 +938,7 @@ class SyncApp(tk.Tk):
                     self._log(f"退出码：{code}" + ("（用户取消）" if cancelled else ""))
                     self._end_log()
                     if mode == "preview":
-                        self._refresh_depth_choices()
-                        self._rebuild_directory_navigation()
-                        self._render_rows()
-                        self._update_summary()
+                        self._show_preview_rows()
                     if mode == "preview" and code == 0 and not cancelled and signature == self._signature():
                         self.preview_ok = True
                         self.preview_signature = signature
@@ -1097,6 +1216,8 @@ class SyncApp(tk.Tk):
     def cancel(self):
         if not self.running:
             return
+        if self.batch is not None:
+            self.batch.cancelled = True
         self.runner.cancel()
         self._log("已请求停止任务...")
 
