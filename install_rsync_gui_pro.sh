@@ -16,11 +16,17 @@ for bin in python3 rsync ssh; do
     exit 1
   fi
 done
-if ! python3 -c 'import tkinter' >/dev/null 2>&1; then
+# Prefer Ubuntu's Tk build and use the same interpreter in the desktop session.
+PYTHON="$(command -v python3)"
+if [[ -x /usr/bin/python3 ]] && (cd "$HERE" && /usr/bin/python3 -B -c 'import tkinter, rsync_gui_pro') 2>/dev/null; then
+  PYTHON=/usr/bin/python3
+fi
+PYTHON="$("$PYTHON" -B -c 'import sys; print(sys.executable)')"
+if ! "$PYTHON" -c 'import tkinter' >/dev/null 2>&1; then
   echo "缺少 Python Tkinter。Ubuntu 请安装：sudo apt install python3-tk" >&2
   exit 1
 fi
-if ! (cd "$HERE" && python3 -B -c 'import rsync_gui_pro'); then
+if ! (cd "$HERE" && "$PYTHON" -B -c 'import rsync_gui_pro'); then
   echo "无法加载程序模块，请确认源码完整后重新安装。" >&2
   exit 1
 fi
@@ -37,7 +43,7 @@ Type=Application
 Name=Rsync GUI Pro
 Name[zh_CN]=Rsync 图形化同步工具
 Comment=SSH rsync files with task profiles and diff preview
-Exec=python3 "${TARGET}/rsync_gui_pro.py"
+Exec="${PYTHON}" "${TARGET}/rsync_gui_pro.py"
 Terminal=false
 Icon=${TARGET}/rsync-gui-pro.png
 Categories=Utility;FileTools;
@@ -46,5 +52,5 @@ StartupWMClass=RsyncGUIPro
 EOF
 chmod 0644 "${APPS}/rsync-gui-pro.desktop"
 echo "安装完成。可在应用菜单搜索“Rsync GUI Pro”或运行："
-echo "python3 \"${TARGET}/rsync_gui_pro.py\""
+echo "\"${PYTHON}\" \"${TARGET}/rsync_gui_pro.py\""
 echo "注意：若使用 SSH 密码验证，还需要：sudo apt install sshpass"

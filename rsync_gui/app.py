@@ -14,6 +14,7 @@ from tkinter import filedialog, messagebox, simpledialog
 
 from . import profiles
 from .batch import TargetBatch
+from .appearance import configure_appearance
 from .commands import build_rsync, make_selection_jobs
 from .diff import STATUS_ALL, bytes_label, selected_file_path
 from .layout import build_window, refresh_endpoint_rows
@@ -47,8 +48,7 @@ class SyncApp(tk.Tk):
             except tk.TclError:
                 pass  # Missing or unsupported icon: use the window manager default.
 
-        self.geometry("1130x830")
-        self.minsize(830, 630)
+        configure_appearance(self)
         self._loading = True
         self.dirty = False
         self.q = queue.Queue()
@@ -107,6 +107,10 @@ class SyncApp(tk.Tk):
         self.filter_var.trace_add("write", self._schedule_filter)
         self.search_var.trace_add("write", self._schedule_filter)
         self.directory_search.trace_add("write", self._schedule_directory_filter)
+        try:
+            self.navigation_mode.set(profiles.load_navigation_mode())
+        except ValueError as exc:
+            messagebox.showwarning("界面设置读取失败", str(exc), parent=self)
         try:
             self.profiles, name, migrated = profiles.load_profiles()
         except ValueError as exc:
@@ -305,10 +309,10 @@ class SyncApp(tk.Tk):
         compare = COMPARE_LABELS[p["compare_mode"]]
         self.exclude_summary.set(f'{len(get_patterns(p["excludes"]))} 条规则')
         self.route_summary.set(
-            f'{self._endpoint_description(source)} → {self._endpoint_description(target) if len(self.target_ids) == 1 else self._target_names(self.target_ids)} · '
+            f'{source["name"]} → {self._target_names(self.target_ids)} · '
             f'排除 {len(get_patterns(p["excludes"]))} 条规则 · {safeguard} · {compare}'
         )
-        self.route_label.configure(foreground="#b91c1c" if p["use_delete"] else "#334155")
+        self.route_label.configure(foreground=self.danger_color if p["use_delete"] else self.detail_color)
 
     def _changed_value(self, *_):
         if not self._loading:
@@ -896,6 +900,7 @@ class SyncApp(tk.Tk):
         )
 
     def _show_preview_rows(self):
+        self._refresh_depth_choices()
         self._rebuild_directory_navigation()
         self._render_rows()
         self._update_summary()
@@ -971,13 +976,36 @@ class SyncApp(tk.Tk):
     def _reset_directory_navigation(self):
         self.directory_scope = ""
         self.current_directory.set("全部目录")
-        self.directory_search.set("")
+        self._refresh_depth_choices()
         self._rebuild_directory_navigation()
+
+    def _refresh_depth_choices(self):
+        # 使用完整预览计算深度，避免导航搜索和节点显示上限缩短可选范围。
+        max_depth = 0
+        for row in self.diff_records:
+            path = row["path"].removeprefix("./").rstrip("/")
+            if path and path != ".":
+                max_depth = max(max_depth, len(path.split("/")))
+        values = ["全部"] + [f"{depth} 层" for depth in range(1, max_depth + 1)]
+        self.depth_combo.configure(values=values)
+        if self.depth_choice.get() not in values:
+            self.depth_choice.set("全部")
+
+    def _depth_limit(self):
+        choice = self.depth_choice.get()
+        return None if choice == "全部" else int(choice.split()[0])
 
     def _schedule_directory_filter(self, *_):
         if self._nav_after is not None:
             self.after_cancel(self._nav_after)
         self._nav_after = self.after(180, self._rebuild_directory_navigation)
+
+    def _change_navigation_mode(self, _event=None):
+        self._rebuild_directory_navigation()
+        try:
+            profiles.persist_navigation_mode(self.navigation_mode.get())
+        except (OSError, ValueError) as exc:
+            messagebox.showwarning("目录类别保存失败", str(exc), parent=self)
 
     def _rebuild_directory_navigation(self, _event=None):
         if self._nav_after is not None:
@@ -1026,7 +1054,7 @@ class SyncApp(tk.Tk):
             self.directory_tree.see(selected)
 
     def _insert_compact_navigation(self, paths):
-        limit = {"1 层": 1, "2 层": 2, "3 层": 3}.get(self.depth_choice.get())
+        limit = self._depth_limit()
         searching = bool(self.directory_search.get().strip())
         children = {}
         for directory in sorted(paths - {""}, key=str.casefold):
@@ -1068,7 +1096,7 @@ class SyncApp(tk.Tk):
         self._render_rows()
 
     def _apply_tree_depth(self, _event=None, tree=None):
-        limit = {"1 层": 1, "2 层": 2, "3 层": 3}.get(self.depth_choice.get())
+        limit = self._depth_limit()
         trees = (tree,) if tree is not None else (self.directory_tree, self.tree)
         compact = self.navigation_mode.get() == "紧凑目录"
         if tree is None and compact:

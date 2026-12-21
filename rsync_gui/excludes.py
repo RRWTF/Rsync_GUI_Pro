@@ -6,6 +6,7 @@ import tkinter as tk
 from tkinter import scrolledtext, simpledialog, ttk
 
 from .profiles import get_patterns
+from .appearance import style_editor, wrapping_label
 
 
 class ExcludeDialog(simpledialog.Dialog):
@@ -21,18 +22,20 @@ class ExcludeDialog(simpledialog.Dialog):
         master.pack_configure(fill="both", expand=True)
         master.columnconfigure(0, weight=1)
         master.rowconfigure(1, weight=1)
-        ttk.Label(master, text="每行一个 rsync 模式；# 开头为注释。Ctrl+Enter 应用。").grid(
-            row=0, column=0, sticky="w", padx=8, pady=(4, 10))
+        shortcut = "⌘ Return" if self.tk.call("tk", "windowingsystem") == "aqua" else "Ctrl+Enter"
+        wrapping_label(master, text=f"每行一个 rsync 模式；# 开头为注释。{shortcut} 应用。").grid(
+            row=0, column=0, sticky="ew", padx=8, pady=(4, 10))
         self.editor = scrolledtext.ScrolledText(
             master, width=88, height=20, font=("Monospace", 10), undo=True, wrap="none",
             padx=10, pady=8,
         )
         self.editor.grid(row=1, column=0, sticky="nsew", padx=8)
+        style_editor(self.editor)
         horizontal = ttk.Scrollbar(master, orient="horizontal", command=self.editor.xview)
         horizontal.grid(row=2, column=0, sticky="ew", padx=8)
         self.editor.configure(xscrollcommand=horizontal.set)
         self.count = tk.StringVar()
-        ttk.Label(master, textvariable=self.count, foreground="#666").grid(
+        ttk.Label(master, textvariable=self.count, style="Muted.TLabel").grid(
             row=3, column=0, sticky="w", padx=8, pady=8)
         self.editor.insert("1.0", self.rules)
         self.editor.edit_reset()
@@ -48,6 +51,8 @@ class ExcludeDialog(simpledialog.Dialog):
         buttons.pack(fill="x")
         # Enter 留给多行编辑器输入换行，应用操作使用独立快捷键。
         self.bind("<Control-Return>", self.ok)
+        if self.tk.call("tk", "windowingsystem") == "aqua":
+            self.bind("<Command-Return>", self.ok)
         self.bind("<Escape>", self.cancel)
 
     def _changed(self, _event=None):

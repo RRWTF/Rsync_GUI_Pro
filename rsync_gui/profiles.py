@@ -10,6 +10,8 @@ from pathlib import Path
 APP_DIR = Path(os.environ.get("XDG_CONFIG_HOME", str(Path.home() / ".config"))) / "rsync-gui"
 PROFILES_FILE = APP_DIR / "profiles.json"
 OLD_CONFIG_FILE = APP_DIR / "config.json"
+UI_FILE = APP_DIR / "ui.json"
+NAVIGATION_MODES = ("树形目录", "紧凑目录")
 
 DEFAULT_EXCLUDES = "\n".join(
     [
@@ -188,7 +190,7 @@ def remote_endpoints(p: dict) -> tuple[dict, dict]:
 
 
 def export_task(path: Path, name: str, task: dict) -> None:
-    if path.resolve() in {p.resolve() for p in (PROFILES_FILE, OLD_CONFIG_FILE)}:
+    if path.resolve() in {p.resolve() for p in (PROFILES_FILE, OLD_CONFIG_FILE, UI_FILE)}:
         raise ValueError("请选择任务配置目录以外的导出文件。")
     _persist_config(path, {"format": "rsync-gui-task-v1", "name": name, "task": task_profile(task)})
 
@@ -246,6 +248,25 @@ def persist_profiles(profiles: dict[str, dict], active: str) -> None:
         "profiles": {name: sanitized_profile(profile) for name, profile in profiles.items()},
     }
     _persist_config(PROFILES_FILE, data)
+
+
+def load_navigation_mode() -> str:
+    """! @brief 恢复应用级目录类别，跨任务沿用用户上次选择。"""
+    if not UI_FILE.exists():
+        return NAVIGATION_MODES[0]
+    try:
+        data = json.loads(UI_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"无法读取 {UI_FILE}：{exc}") from exc
+    mode = data.get("navigation_mode") if isinstance(data, dict) else None
+    return mode if mode in NAVIGATION_MODES else NAVIGATION_MODES[0]
+
+
+def persist_navigation_mode(mode: str) -> None:
+    """! @brief 立即保存用户选择，避免界面偏好依赖任务的保存时机。"""
+    if mode not in NAVIGATION_MODES:
+        raise ValueError("不支持的目录类别。")
+    _persist_config(UI_FILE, {"navigation_mode": mode})
 
 
 def _persist_config(target: Path, data: dict) -> None:

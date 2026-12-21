@@ -7,6 +7,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
 from .ssh import read_ssh_aliases
+from .appearance import wrapping_label
 
 
 class EndpointDialog(simpledialog.Dialog):
@@ -19,6 +20,8 @@ class EndpointDialog(simpledialog.Dialog):
         super().__init__(parent, title="编辑同步端点")
 
     def body(self, master):
+        self.resizable(True, True)
+        master.pack_configure(fill="both", expand=True, padx=12, pady=10)
         master.columnconfigure(1, weight=1)
         self.vars = {}
         self.fields = {}
@@ -56,13 +59,20 @@ class EndpointDialog(simpledialog.Dialog):
             ttk.Entry(master, textvariable=self.password, show="*", width=46).grid(
                 row=row, column=1, sticky="ew", padx=6, pady=5
             )
-            ttk.Label(
+            wrapping_label(
                 master,
                 text="连接项留空时继承本机 SSH 配置。多个跳板机用逗号分隔。",
-                foreground="#666",
-                wraplength=470,
-            ).grid(row=row + 1, column=0, columnspan=3, sticky="w", padx=6, pady=5)
+                style="Muted.TLabel",
+            ).grid(row=row + 1, column=0, columnspan=3, sticky="ew", padx=6, pady=5)
         return self.fields["name"]
+
+    def buttonbox(self):
+        buttons = ttk.Frame(self, padding=(12, 4, 12, 12))
+        ttk.Button(buttons, text="取消", command=self.cancel).pack(side="right")
+        ttk.Button(buttons, text="保存端点", command=self.ok).pack(side="right", padx=(0, 8))
+        buttons.pack(side="bottom", fill="x")
+        self.bind("<Return>", self.ok)
+        self.bind("<Escape>", self.cancel)
 
     def _refresh_aliases(self):
         aliases = read_ssh_aliases(Path.home() / ".ssh" / "config")
