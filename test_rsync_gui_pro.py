@@ -204,6 +204,46 @@ os.execv('/bin/sh', ['/bin/sh', '-c', ' '.join(args[1:])])
         self.assertEqual(ssh.read_ssh_aliases(config), ["final", "jump", "target-two", "target_one"])
         self.assertEqual(ssh.read_ssh_aliases(self.src / "missing"), [])
 
+    def test_import_device_directory(self):
+        from types import SimpleNamespace
+        app = SimpleNamespace(profiles={"已有": {**self.profile, "local_dir": "/home/demo"}})
+        confirm = gui.SyncApp._confirm_import_directory
+        task = profile_store.task_profile({**self.profile, "local_dir": "/Users/demo",
+                                           "host": "orin", "excludes": "custom/"})
+        with patch.object(gui.messagebox, "askyesnocancel", return_value=True) as ask, \
+                patch.object(gui.filedialog, "askdirectory", return_value="/home/new") as choose:
+            self.assertTrue(confirm(app, "已有", task))
+            self.assertEqual(profile_store.transfer_profile(task)["local_dir"], "/home/demo")
+            ask.return_value = False
+            self.assertTrue(confirm(app, "新任务", task))
+            result = profile_store.transfer_profile(task)
+            self.assertEqual((result["local_dir"], result["host"], result["excludes"]),
+                             ("/home/new", "orin", "custom/"))
+            choose.return_value = ""
+            self.assertFalse(confirm(app, "取消", task))
+            ask.reset_mock()
+            remote = profile_store.task_profile({**self.profile, "direction": "remote"})
+            self.assertTrue(confirm(app, "远程", remote))
+            ask.assert_not_called()
+            self.assertEqual(next(e["directory"] for e in remote["endpoints"] if e["kind"] == "local"), "")
+
+    def test_task_file_roundtrip(self):
+        task = profile_store.task_profile({**self.profile, "excludes": "mine/", "omit_dir_times": False})
+        self.assertIn(".ruff_cache/", profile_store.DEFAULT_EXCLUDES.splitlines())
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "demo.json"
+            task["endpoints"][1]["password"] = "never-export"
+            profile_store.export_task(path, "示例", task)
+            self.assertNotIn("never-export", path.read_text())
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+            self.assertEqual(profile_store.read_task(path), ("示例", profile_store.task_profile(task)))
+            data = json.loads(path.read_text())
+            data["task"]["target_id"] = "missing"
+            for invalid in (data, {}, [], {"format": "rsync-gui-task-v1", "name": "示例"}):
+                path.write_text(json.dumps(invalid))
+                with self.assertRaises(ValueError):
+                    profile_store.read_task(path)
+
     def test_omit_dir_times(self):
         legacy = self.profile.copy()
         legacy.pop("omit_dir_times", None)
