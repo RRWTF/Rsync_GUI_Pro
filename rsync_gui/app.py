@@ -73,6 +73,7 @@ class SyncApp(tk.Tk):
         self.vars = {
             "remote_route": tk.StringVar(value="bridge"),
             "use_delete": tk.BooleanVar(value=False),
+            "omit_dir_times": tk.BooleanVar(value=True),
             "compare_mode": tk.StringVar(value="quick"),
         }
         self.endpoints = {}

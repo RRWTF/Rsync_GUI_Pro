@@ -47,6 +47,7 @@ DEFAULT_PROFILE = {
     "remote_reverse": False,
     "remote_route": "bridge",
     "use_delete": False,
+    "omit_dir_times": True,
     "compare_mode": "quick",
     "excludes": DEFAULT_EXCLUDES,
 }
@@ -83,7 +84,7 @@ def sanitized_profile(data: object) -> dict:
 
 CONNECTION_FIELDS = ("host", "user", "port", "key_file", "jump_host")
 ENDPOINT_FIELDS = ("id", "name", "kind", "directory", *CONNECTION_FIELDS)
-TASK_OPTIONS = ("remote_route", "use_delete", "compare_mode", "excludes")
+TASK_OPTIONS = ("remote_route", "use_delete", "omit_dir_times", "compare_mode", "excludes")
 
 
 def task_profile(data: dict) -> dict:
