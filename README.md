@@ -12,54 +12,38 @@
 
 ## 安装与启动
 
-macOS 和 Ubuntu 共用 `main` 分支。应用启动时根据 Tk 图形环境选择字体、主题、控件间距和窗口尺寸。两个平台使用相同的任务配置格式。
+macOS 和 Ubuntu 共用 `main` 分支和同一个安装脚本。先按下方说明安装系统依赖，再在项目根目录运行：
 
-### Ubuntu 桌面安装
+```bash
+bash install.sh
+```
 
-在 Ubuntu 图形桌面上安装依赖：
+脚本自动识别系统，安装到当前用户目录，无需 sudo。请保留 `install.sh`、`rsync_gui_pro.py`、`rsync_gui/` 和图标的相对位置。更新时先退出应用，再运行同一命令，任务配置和历史日志会保留。
+
+### Ubuntu / Linux
+
+在 Ubuntu 上安装依赖：
 
 ```bash
 sudo apt update
 sudo apt install python3 python3-tk rsync openssh-client
 ```
 
-仅使用密码认证时，还需安装 `sshpass`：
+使用 SSH 密码认证时还需安装 `sshpass`。安装完成后可在应用菜单搜索“Rsync GUI Pro”。脚本优先选用可加载 Tkinter 和程序的 `/usr/bin/python3`，否则使用当前环境的 `python3`。快捷方式会记录选定解释器的完整路径。
+
+如需直接运行源码，或排查 Conda 环境下的字体锯齿，可在项目目录运行 `/usr/bin/python3 rsync_gui_pro.py`。
+
+### macOS
+
+需要能启动 Tkinter 的 Python 3.10 或以上版本、rsync 3.1.0 或以上版本和 SSH。使用密码认证时还需安装 `sshpass`。请确保新版 rsync 位于 `PATH` 中。若需指定 Python，可改用以下命令：
 
 ```bash
-sudo apt install sshpass
+PYTHON_BIN=/完整路径/python3 bash install.sh
 ```
 
-下载源码并解压，在项目目录直接运行：
+安装后在 Finder 打开 `~/Applications/Rsync GUI Pro.app`，可右击程序坞图标 → 选项 → 在程序坞中保留。更新时脚本会核对应用标识并自动替换旧版。应用依赖安装时选定的 Python/Tkinter 和 rsync，请保留这些依赖。启动日志位于 `~/Library/Logs/Rsync GUI Pro/launch.log`。删除 `.app` 即可卸载应用。
 
-```bash
-/usr/bin/python3 rsync_gui_pro.py
-```
-
-也可以安装到当前用户的应用菜单，无需 sudo：
-
-```bash
-bash install_rsync_gui_pro.sh
-```
-
-请保留源码目录结构，将安装脚本、`rsync_gui_pro.py`、`rsync_gui/` 目录和图标放在一起。安装脚本不安装系统依赖。安装时优先使用能加载 Tkinter 和程序的系统 Python，否则使用当前环境的 python3。应用菜单固定使用安装时验证的解释器。若窗口内文字有明显锯齿，可先用上面的系统 Python 命令对比，确认显示正常后重新安装并重启应用。
-
-### macOS 应用安装
-
-项目提供 macOS 用户级 `.app` 打包脚本，需要可运行 Tkinter 的 Python 3.10 及以上版本、rsync 3.1.0 及以上版本和 SSH。安装脚本会检查依赖，但不自动安装依赖。密码认证另外需要 `sshpass`。
-
-在项目目录运行：
-
-```bash
-bash install_macos.sh
-```
-
-如需选择特定 Python，可运行 `PYTHON_BIN=/完整路径/python3 bash install_macos.sh`。新版 rsync 需位于安装时的 `PATH` 中。
-
-安装后在 Finder 中前往 `~/Applications`（用户目录下的“应用程序”），双击 `Rsync GUI Pro.app`；右击程序坞图标，选择“选项 → 在程序坞中保留”。应用包含源码和图标，启动时使用安装时选定的 Python 和 rsync，无需打开终端；请保留对应依赖。此方式用于本机安装，未包含 Python 运行时，也未进行分发签名和公证。
-
-启动日志位于 `~/Library/Logs/Rsync GUI Pro/launch.log`。更新时请先退出应用，再运行同一安装脚本。脚本会自动替换旧版，无需手动移走 `.app`。删除 `.app` 即可卸载应用，任务配置和历史日志保留，位置见下文。
-
-macOS 界面使用 Aqua 原生主题、系统字体和系统文本颜色。标题和任务栏分两行显示，任务栏直接提供新建、复制、重命名和删除；源端与目标端的目录分别对齐显示。初始窗口尺寸根据屏幕调整，最小支持 830×630；设置页支持鼠标和触控板滚动，排除规则编辑器支持 `⌘ Return` 应用。已在 macOS 27.2.1 / Tk 9.0.4 下验证控件布局和对话框操作，远程传输仍需实际环境验证。
+两个平台共用界面布局，启动时根据 Tk 图形环境适配字体、主题、控件间距和窗口尺寸。macOS 使用 Aqua 主题，排除规则编辑器支持 `⌘ Return` 应用。
 
 ## 跨设备迁移任务
 

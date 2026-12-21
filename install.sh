@@ -1,14 +1,73 @@
 #!/usr/bin/env bash
-# Build a user-local macOS app; Python and rsync remain external dependencies.
+# User-level installation of Rsync GUI Pro (no root privileges required).
 set -euo pipefail
-if [[ "$(uname -s)" != Darwin ]]; then
-  echo '此安装脚本仅用于 macOS。' >&2
-  exit 1
-fi
+
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
-PYTHON="${PYTHON_BIN:-$(command -v python3)}"
-"$PYTHON" - "$HERE" <<'PY'
+
+check_dependencies() {
+  local bin
+  if [[ ! -f "$HERE/rsync_gui_pro.py" || ! -f "$HERE/rsync_gui/__init__.py" ]]; then
+    echo "源码不完整，请保留 rsync_gui_pro.py 和 rsync_gui 目录。" >&2
+    exit 1
+  fi
+  for bin in "$@" rsync ssh; do
+    if ! command -v "$bin" >/dev/null 2>&1; then
+      echo "缺少依赖：$bin。请按 README 中的平台说明安装。" >&2
+      exit 1
+    fi
+  done
+}
+
+install_linux() {
+  local TARGET="$HOME/.local/share/rsync-gui-pro"
+  local APPS="$HOME/.local/share/applications"
+  local PYTHON
+  check_dependencies python3
+  # Prefer Ubuntu's Tk build and use the same interpreter in the desktop session.
+  PYTHON="$(command -v python3)"
+  if [[ -x /usr/bin/python3 ]] && (cd "$HERE" && /usr/bin/python3 -B -c 'import tkinter, rsync_gui_pro') 2>/dev/null; then
+    PYTHON=/usr/bin/python3
+  fi
+  PYTHON="$("$PYTHON" -B -c 'import sys; print(sys.executable)')"
+  if ! "$PYTHON" -c 'import tkinter' >/dev/null 2>&1; then
+    echo "缺少 Python Tkinter。Ubuntu 请安装：sudo apt install python3-tk" >&2
+    exit 1
+  fi
+  if ! (cd "$HERE" && "$PYTHON" -B -c 'import rsync_gui_pro'); then
+    echo "无法加载程序模块，请确认源码完整后重新安装。" >&2
+    exit 1
+  fi
+  mkdir -p "$TARGET/rsync_gui" "$APPS"
+  install -m 0755 "${HERE}/rsync_gui_pro.py" "${TARGET}/rsync_gui_pro.py"
+  install -m 0644 "${HERE}"/rsync_gui/*.py "${TARGET}/rsync_gui/"
+  if [[ -f "${HERE}/rsync-gui-pro.png" ]]; then
+    install -m 0644 "${HERE}/rsync-gui-pro.png" "${TARGET}/rsync-gui-pro.png"
+  fi
+  cat > "${APPS}/rsync-gui-pro.desktop" <<EOF
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=Rsync GUI Pro
+Name[zh_CN]=Rsync 图形化同步工具
+Comment=SSH rsync files with task profiles and diff preview
+Exec="${PYTHON}" "${TARGET}/rsync_gui_pro.py"
+Terminal=false
+Icon=${TARGET}/rsync-gui-pro.png
+Categories=Utility;FileTools;
+StartupNotify=true
+StartupWMClass=RsyncGUIPro
+EOF
+  chmod 0644 "${APPS}/rsync-gui-pro.desktop"
+  echo "安装完成。可在应用菜单搜索“Rsync GUI Pro”或运行："
+  echo "\"${PYTHON}\" \"${TARGET}/rsync_gui_pro.py\""
+  echo "注意：若使用 SSH 密码验证，还需要：sudo apt install sshpass"
+}
+
+install_macos() {
+  export PATH="/opt/homebrew/bin:/usr/local/bin:$PATH"
+  local PYTHON="${PYTHON_BIN:-python3}"
+  check_dependencies "$PYTHON"
+  "$PYTHON" - "$HERE" <<'PY'
 import os
 from pathlib import Path
 import plistlib
@@ -23,7 +82,7 @@ def fail(message):
     sys.exit(message)
 
 if sys.version_info < (3, 10):
-    fail('需要 Python 3.10 或更新版本。可用 PYTHON_BIN=/完整路径/python3 bash install_macos.sh 指定解释器。')
+    fail('需要 Python 3.10 或更新版本。可用 PYTHON_BIN=/完整路径/python3 bash install.sh 指定解释器。')
 try:
     import tkinter
     root = tkinter.Tk()
@@ -32,11 +91,7 @@ try:
 except Exception as exc:
     fail(f'当前 Python 无法启动 Tkinter，请安装配套的 Tkinter 后重试：{exc}')
 source = Path(sys.argv[1])
-if not (source / 'rsync_gui_pro.py').is_file() or not (source / 'rsync_gui/__init__.py').is_file():
-    fail('源码不完整，请保留 rsync_gui_pro.py 和 rsync_gui 目录。')
 rsync = shutil.which('rsync')
-if not rsync or not shutil.which('ssh'):
-    fail('需要 rsync 和 ssh，请安装后重试。')
 version = subprocess.check_output([rsync, '--version'], text=True)
 match = re.search(r'rsync\s+version\s+(\d+)\.(\d+)\.(\d+)', version)
 if not match or tuple(map(int, match.groups())) < (3, 1, 0):
@@ -112,3 +167,14 @@ exec ''' + shlex.quote(sys.executable) + ''' -B "$RESOURCES/rsync_gui_pro.py"
 print(f'安装完成：{app}\n在 Finder 中打开应用后，可右击程序坞图标 → 选项 → 在程序坞中保留。')
 print('此应用依赖安装时选定的 Python/Tkinter 和 rsync，请保留这些依赖。')
 PY
+}
+
+main() {
+  case "$(uname -s)" in
+    Darwin) install_macos ;;
+    Linux)  install_linux ;;
+    *) echo "仅支持 macOS 和 Linux 桌面系统。" >&2; exit 1 ;;
+  esac
+}
+
+main
