@@ -34,7 +34,7 @@ class LayoutTests(unittest.TestCase):
                 self.app.geometry(size)
                 self.app.update()
                 for widget in [self.app.profile_combo, self.app.source_combo, self.app.target_combo,
-                               self.app.settings_button, self.app.preview_btn, self.app.sync_btn,
+                               self.app.omit_dir_times_check, self.app.settings_button, self.app.preview_btn, self.app.sync_btn,
                                self.app.selective_btn, self.app.progress, *self.app.manage_buttons]:
                     self.assert_inside(widget, self.app)
                     if not isinstance(widget, ttk.Combobox):

@@ -85,6 +85,11 @@ def build_window(app):
     )
     app.compare_combo.pack(side="left", padx=(0, 8))
     app.compare_combo.bind("<<ComboboxSelected>>", app._choose_compare_mode)
+    app.omit_dir_times_check = ttk.Checkbutton(
+        comparison_controls, text="忽略目录修改时间", variable=app.vars["omit_dir_times"]
+    )
+    app.omit_dir_times_check.pack(side="left")
+    app.config_widgets.append(app.omit_dir_times_check)
     app.settings_button = ttk.Button(comparison_controls, text="管理端点 / 设置", command=app._show_settings)
     app.settings_button.pack(side="right")
 

@@ -204,6 +204,21 @@ os.execv('/bin/sh', ['/bin/sh', '-c', ' '.join(args[1:])])
         self.assertEqual(ssh.read_ssh_aliases(config), ["final", "jump", "target-two", "target_one"])
         self.assertEqual(ssh.read_ssh_aliases(self.src / "missing"), [])
 
+    def test_omit_dir_times(self):
+        legacy = self.profile.copy()
+        legacy.pop("omit_dir_times", None)
+        task = profile_store.task_profile(legacy)
+        self.assertTrue(task["omit_dir_times"])
+        with tempfile.NamedTemporaryFile() as f:
+            for enabled in (True, False):
+                task["omit_dir_times"] = enabled
+                p = profile_store.transfer_profile(task)
+                for preview in (True, False):
+                    cmd, _ = g.build_rsync(p, "", preview)
+                    self.assertEqual("--omit-dir-times" in cmd, enabled)
+                cmd, _ = g.build_selective_rsync(p, "", Path(f.name), delete_missing=False)
+                self.assertEqual("--omit-dir-times" in cmd, enabled)
+
     def test_compare_modes_in_full_and_selective_commands(self):
         with patch.object(commands.shutil, "which", side_effect=lambda x: "/usr/bin/" + x):
             for mode in ("quick", "checksum"):

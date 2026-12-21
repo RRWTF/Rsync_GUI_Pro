@@ -137,6 +137,8 @@ def build_rsync(p: dict, password: str, dry_run: bool, dest_password: str = "") 
         password = dest_password
     ssh = ssh_argv(p, password)
     cmd = ["rsync", "-az", "--itemize-changes", f"--out-format={MARKER}|%i|%l|%n", "-e", shlex.join(ssh)]
+    if p["omit_dir_times"]:
+        cmd.append("--omit-dir-times")
     if p["compare_mode"] == "checksum":
         cmd.append("--checksum")
     if dry_run:
@@ -207,6 +209,8 @@ def build_selective_rsync(
         "--from0",
         "--files-from=" + ("-" if p["direction"] == "remote" else str(filelist)),
     ]
+    if p["omit_dir_times"]:
+        cmd.append("--omit-dir-times")
     if p["compare_mode"] == "checksum":
         cmd.append("--checksum")
     if delete_missing:
