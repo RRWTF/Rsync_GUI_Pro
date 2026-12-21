@@ -13,6 +13,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog
 
 from . import profiles
+from .appearance import configure_appearance
 from .commands import build_rsync, make_selection_jobs
 from .diff import STATUS_ALL, bytes_label, selected_file_path
 from .layout import build_window
@@ -45,8 +46,7 @@ class SyncApp(tk.Tk):
             except tk.TclError:
                 pass  # Missing or unsupported icon: use the window manager default.
 
-        self.geometry("1130x830")
-        self.minsize(830, 630)
+        configure_appearance(self)
         self._loading = True
         self.dirty = False
         self.q = queue.Queue()
@@ -283,10 +283,10 @@ class SyncApp(tk.Tk):
         compare = COMPARE_LABELS[p["compare_mode"]]
         self.exclude_summary.set(f'{len(get_patterns(p["excludes"]))} 条规则')
         self.route_summary.set(
-            f'{self._endpoint_description(source)} → {self._endpoint_description(target)} · '
+            f'{source["name"]} → {target["name"]} · '
             f'排除 {len(get_patterns(p["excludes"]))} 条规则 · {safeguard} · {compare}'
         )
-        self.route_label.configure(foreground="#b91c1c" if p["use_delete"] else "#334155")
+        self.route_label.configure(foreground=self.danger_color if p["use_delete"] else self.detail_color)
 
     def _changed_value(self, *_):
         if not self._loading:

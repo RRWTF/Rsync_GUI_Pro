@@ -45,8 +45,6 @@ subprocess.run([sys.executable, '-B', '-c', 'import rsync_gui_pro'], cwd=source,
 applications = Path.home() / 'Applications'
 applications.mkdir(exist_ok=True)
 app = applications / 'Rsync GUI Pro.app'
-if app.exists():
-    fail(f'{app} 已存在。请先退出应用并将旧版移走，再重新安装。')
 with tempfile.TemporaryDirectory(prefix='rsync-gui-macos-', dir=applications) as tmp:
     bundle = Path(tmp) / app.name
     contents = bundle / 'Contents'
@@ -91,7 +89,26 @@ cd "$RESOURCES"
 exec ''' + shlex.quote(sys.executable) + ''' -B "$RESOURCES/rsync_gui_pro.py"
 ''')
     launcher.chmod(0o755)
-    bundle.rename(app)
+    if app.is_symlink():
+        fail(f'{app} 是符号链接，已取消安装。')
+    if app.exists():
+        try:
+            with (app / 'Contents/Info.plist').open('rb') as old:
+                previous = plistlib.load(old)
+        except (OSError, plistlib.InvalidFileException, ValueError):
+            fail(f'无法识别 {app}，已取消覆盖。')
+        if not isinstance(previous, dict) or previous.get('CFBundleIdentifier') != plist['CFBundleIdentifier']:
+            fail(f'{app} 的应用标识不匹配，已取消覆盖。')
+        # Swap atomically so the temporary directory only cleans up the old
+        # bundle after a successful upgrade.
+        import ctypes
+        swap = ctypes.CDLL(None, use_errno=True).renamex_np
+        swap.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint)
+        RENAME_SWAP = 0x00000002
+        if swap(os.fsencode(bundle), os.fsencode(app), RENAME_SWAP) != 0:
+            fail(f'更新失败，旧版已保留：{os.strerror(ctypes.get_errno())}')
+    else:
+        bundle.rename(app)
 print(f'安装完成：{app}\n在 Finder 中打开应用后，可右击程序坞图标 → 选项 → 在程序坞中保留。')
 print('此应用依赖安装时选定的 Python/Tkinter 和 rsync，请保留这些依赖。')
 PY

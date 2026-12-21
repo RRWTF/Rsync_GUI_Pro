@@ -5,46 +5,46 @@ from __future__ import annotations
 import tkinter as tk
 from tkinter import scrolledtext, ttk
 
+from .appearance import bind_settings_scroll, style_editor, wrapping_label
 from .diff import STATUS_ALL
 from .profiles import COMPARE_LABELS, COMPARE_VALUES, NAVIGATION_MODES
 
 
 def build_window(app):
     """! @brief 将控件和回调装配到主窗口，供界面控制器更新控件状态。"""
-    root = ttk.Frame(app, padding=12)
+    root = ttk.Frame(app, padding=(16, 12))
     root.pack(fill="both", expand=True)
-    ttk.Label(root, text="Rsync GUI Pro", font=("Sans", 17, "bold")).pack(anchor="w")
-    ttk.Label(root, text="日常同步工作台 · SSH 连接 / 目录 / 排除规则只需配置一次", foreground="#555").pack(
-        anchor="w", pady=(0, 7)
-    )
-
-    # Keep the selected task, direction and essential safety controls in sight.
     top = ttk.Frame(root)
-    top.pack(fill="x", pady=(2, 6))
-    ttk.Label(top, text="同步任务").pack(side="left", padx=(0, 8))
+    top.pack(fill="x", pady=(0, 10))
+    top.columnconfigure(2, weight=1)
+    ttk.Label(top, text="Rsync GUI Pro", style="Title.TLabel").grid(row=0, column=0, padx=(0, 20))
+    ttk.Label(top, text="任务").grid(row=0, column=1, padx=(0, 8))
     app.profile_combo = ttk.Combobox(top, textvariable=app.profile_var, state="readonly", width=24)
-    app.profile_combo.pack(side="left", fill="x", expand=True, padx=(0, 8))
+    app.profile_combo.grid(row=0, column=2, sticky="ew", padx=(0, 10))
     app.profile_combo.bind("<<ComboboxSelected>>", app._switch_profile)
-    app.manage_buttons = []
+    save = ttk.Button(top, text="保存任务", command=app._save_profile)
+    save.grid(row=0, column=3, padx=(0, 6))
+    task_menu = ttk.Menubutton(top, text="任务操作")
+    task_menu.grid(row=0, column=4)
+    menu = tk.Menu(task_menu, tearoff=False)
     for label, command in [
-        ("新建", app._new_profile),
-        ("复制", app._copy_profile),
-        ("重命名", app._rename_profile),
-        ("删除", app._delete_profile),
-        ("保存任务", app._save_profile),
+        ("新建任务…", app._new_profile),
+        ("复制任务…", app._copy_profile),
+        ("重命名…", app._rename_profile),
+        ("删除任务…", app._delete_profile),
     ]:
-        b = ttk.Button(top, text=label, command=command)
-        b.pack(side="left", padx=(0, 4))
-        app.manage_buttons.append(b)
+        menu.add_command(label=label, command=command)
+    task_menu.configure(menu=menu)
+    app.manage_buttons = [save, task_menu]
 
     # Daily controls remain outside the settings tab. Switching direction
     # invalidates previous dry-run results so the target is never ambiguous.
-    quick = ttk.LabelFrame(root, text="本次同步", padding=(10, 7))
+    quick = ttk.LabelFrame(root, text="本次同步", padding=(12, 8))
     quick.pack(fill="x", pady=(0, 5))
     directions = ttk.Frame(quick)
     directions.pack(fill="x")
     for column in (1, 4):
-        directions.columnconfigure(column, weight=1)
+        directions.columnconfigure(column, weight=1, uniform="endpoint")
     ttk.Label(directions, text="源端").grid(row=0, column=0, padx=(0, 6))
     app.source_combo = ttk.Combobox(
         directions, textvariable=app.source_choice, state="readonly", width=20)
@@ -57,18 +57,12 @@ def build_window(app):
         directions, textvariable=app.target_choice, state="readonly", width=20)
     app.target_combo.grid(row=0, column=4, sticky="ew")
     app.target_combo.bind("<<ComboboxSelected>>", app._select_target)
-    app.settings_button = ttk.Button(directions, text="管理端点 / 设置", command=app._show_settings)
-    app.settings_button.grid(row=0, column=5, padx=(8, 0))
-    paths = ttk.Frame(quick)
-    paths.pack(fill="x", pady=(5, 0))
-    for column in (1, 3):
-        paths.columnconfigure(column, weight=1)
-    ttk.Label(paths, text="源目录").grid(row=0, column=0, padx=(0, 6))
-    source_directory = ttk.Entry(paths, textvariable=app.source_dir)
-    source_directory.grid(row=0, column=1, sticky="ew", padx=(0, 12))
-    ttk.Label(paths, text="目标目录").grid(row=0, column=2, padx=(0, 6))
-    target_directory = ttk.Entry(paths, textvariable=app.target_dir)
-    target_directory.grid(row=0, column=3, sticky="ew")
+    ttk.Label(directions, text="目录").grid(row=1, column=0, padx=(0, 6), pady=(6, 0))
+    source_directory = ttk.Entry(directions, textvariable=app.source_dir)
+    source_directory.grid(row=1, column=1, sticky="ew", pady=(6, 0))
+    ttk.Label(directions, text="目录").grid(row=1, column=3, padx=(0, 6), pady=(6, 0))
+    target_directory = ttk.Entry(directions, textvariable=app.target_dir)
+    target_directory.grid(row=1, column=4, sticky="ew", pady=(6, 0))
     app.config_widgets.extend([app.source_combo, app.target_combo, swap_button,
                                source_directory, target_directory])
     app.remote_controls = ttk.Frame(quick)
@@ -91,11 +85,13 @@ def build_window(app):
     )
     app.compare_combo.pack(side="left", padx=(0, 8))
     app.compare_combo.bind("<<ComboboxSelected>>", app._choose_compare_mode)
+    app.settings_button = ttk.Button(comparison_controls, text="管理端点 / 设置", command=app._show_settings)
+    app.settings_button.pack(side="right")
 
     context = ttk.Frame(root, padding=(8, 5))
     context.pack(fill="x", pady=(0, 7))
-    app.route_label = ttk.Label(
-        context, textvariable=app.route_summary, justify="left", foreground="#334155", wraplength=0
+    app.route_label = wrapping_label(
+        context, textvariable=app.route_summary, justify="left", foreground=app.detail_color
     )
     app.route_label.pack(fill="x", anchor="w")
 
@@ -114,7 +110,7 @@ def build_window(app):
     app.progress = ttk.Progressbar(footer, mode="determinate", variable=app.pct, maximum=100, length=150)
     app.progress.pack(side="left", padx=(0, 8))
     ttk.Label(footer, textvariable=app.progress_text).pack(side="left", padx=(0, 12))
-    ttk.Label(footer, textvariable=app.status).pack(side="left", fill="x", expand=True)
+    ttk.Label(footer, textvariable=app.status, width=1).pack(side="left", fill="x", expand=True)
 
     tabs = ttk.Notebook(root)
     tabs.pack(fill="both", expand=True, pady=(0, 4))
@@ -155,8 +151,9 @@ def _build_diff_tab(app):
     app.clear_checked_btn.pack(side="left", padx=(0, 9))
     app.selective_btn = ttk.Button(selection_bar, text="仅同步已勾选文件", command=app.sync_selected, state="disabled")
     app.selective_btn.pack(side="left", padx=(0, 10))
-    ttk.Label(selection_bar, textvariable=app.selection_summary, foreground="#334155").pack(side="left")
-    ttk.Label(app.diff_tab, textvariable=app.summary, foreground="#555").pack(anchor="w", pady=(0, 4))
+    wrapping_label(selection_bar, textvariable=app.selection_summary, foreground=app.detail_color).pack(
+        side="left", fill="x", expand=True)
+    wrapping_label(app.diff_tab, textvariable=app.summary, style="Muted.TLabel").pack(fill="x", pady=(0, 4))
     browser = ttk.Panedwindow(app.diff_tab, orient="horizontal")
     browser.pack(fill="both", expand=True)
     navigation = ttk.Frame(browser, width=210)
@@ -170,7 +167,6 @@ def _build_diff_tab(app):
     navigation_mode.bind("<<ComboboxSelected>>", app._change_navigation_mode)
     ttk.Entry(navigation, textvariable=app.directory_search).grid(
         row=1, column=0, columnspan=2, sticky="ew", padx=(0, 5), pady=(0, 4))
-    ttk.Style().configure("CompactNav.Treeview", font=("Monospace", 9), rowheight=18)
     app.directory_tree = ttk.Treeview(
         navigation, columns=("compact",), displaycolumns=(), show="tree headings", selectmode="browse",
     )
@@ -190,7 +186,7 @@ def _build_diff_tab(app):
     location = ttk.Frame(content)
     location.pack(fill="x", pady=(0, 4))
     ttk.Button(location, text="全部目录", command=app._show_all_directories).pack(side="left", padx=(0, 6))
-    ttk.Label(location, textvariable=app.current_directory).pack(side="left", fill="x", expand=True)
+    ttk.Label(location, textvariable=app.current_directory, width=1).pack(side="left", fill="x", expand=True)
     tree_area = ttk.Frame(content)
     tree_area.pack(fill="both", expand=True)
     tree_area.columnconfigure(0, weight=1)
@@ -228,12 +224,11 @@ def _build_diff_tab(app):
     app.tree.configure(yscrollcommand=sy.set, xscrollcommand=sx.set)
     app.tree.bind("<Button-1>", app._click_diff_row)
     app.tree.bind("<space>", app._space_diff_row)
-    ttk.Label(
+    wrapping_label(
         app.diff_tab,
-        text="点击目录名展开/折叠，点击目录勾选框选择其全部文件差异（含筛选隐藏项）；◩ 表示部分选中。",
-        foreground="#666",
-        wraplength=1000,
-    ).pack(anchor="w", pady=4)
+        text="点击目录名展开/折叠；勾选目录包含其全部文件差异（含隐藏项）；◩ 表示部分选中。",
+        style="Muted.TLabel",
+    ).pack(fill="x", pady=4)
 
 
 def _build_log_tab(app, log_tab):
@@ -241,8 +236,9 @@ def _build_log_tab(app, log_tab):
     log_actions.pack(fill="x")
     ttk.Button(log_actions, text="保存当前日志", command=app._export_log).pack(side="right", padx=4)
     ttk.Button(log_actions, text="清空窗口日志", command=app._clear_log).pack(side="right", padx=4)
-    app.output = scrolledtext.ScrolledText(log_tab, state="disabled", font=("Monospace", 10), height=10)
+    app.output = scrolledtext.ScrolledText(log_tab, state="disabled", font=app.mono_font, height=10)
     app.output.pack(fill="both", expand=True, pady=4)
+    style_editor(app.output)
 
 
 def _build_settings_tab(app):
@@ -250,9 +246,9 @@ def _build_settings_tab(app):
     # entire main area for the useful diff table during daily operation.
     # Scroll the settings area on smaller displays; the Save action remains
     # visible at the bottom even when the form is taller than the window.
-    ttk.Label(
-        app.settings_tab, text="仅首次连接或修改项目时需要设置；完成后点击“保存任务并返回预览”。", foreground="#555"
-    ).pack(anchor="w", pady=(0, 7))
+    wrapping_label(
+        app.settings_tab, text="仅首次连接或修改项目时需要设置；完成后点击“保存任务并返回预览”。", style="Muted.TLabel"
+    ).pack(fill="x", pady=(0, 7))
     config_actions = ttk.Frame(app.settings_tab)
     config_actions.pack(side="bottom", fill="x")
     settings_scroll = ttk.Frame(app.settings_tab)
@@ -268,6 +264,8 @@ def _build_settings_tab(app):
     settings_body.bind("<Configure>", lambda _e: settings_canvas.configure(scrollregion=settings_canvas.bbox("all")))
     settings_canvas.bind("<Configure>", lambda e: settings_canvas.itemconfigure(settings_window, width=e.width))
     app.settings_canvas = settings_canvas
+    settings_canvas.configure(yscrollincrement=12)
+    bind_settings_scroll(app, settings_canvas)
 
     endpoints = ttk.LabelFrame(settings_body, text="任务端点", padding=8)
     endpoints.pack(fill="x", pady=(0, 8))
@@ -283,27 +281,28 @@ def _build_settings_tab(app):
         button = ttk.Button(endpoint_actions, text=label, command=command)
         button.pack(side="left", padx=(0, 4))
         app.config_widgets.append(button)
-    ttk.Label(endpoints, textvariable=app.endpoint_summary, wraplength=900,
-              foreground="#334155").pack(fill="x", pady=(7, 4))
-    ttk.Label(
+    wrapping_label(endpoints, textvariable=app.endpoint_summary,
+                   foreground=app.detail_color).pack(fill="x", pady=(7, 4))
+    wrapping_label(
         endpoints,
         text="一个任务可保存本机和多台远程。编辑端点设置连接和目录，再在主界面选择源端、目标端或交换方向。"
              "各端点密码仅在本次运行中保留。",
-        wraplength=900, foreground="#666",
+        style="Muted.TLabel",
     ).pack(fill="x", pady=(4, 0))
 
     filters = ttk.LabelFrame(settings_body, text="排除规则", padding=8)
     filters.pack(fill="x", pady=(0, 8))
     filter_actions = ttk.Frame(filters)
     filter_actions.pack(fill="x", pady=(0, 6))
-    ttk.Label(filter_actions, textvariable=app.exclude_summary, foreground="#666").pack(side="left")
+    ttk.Label(filter_actions, textvariable=app.exclude_summary, foreground=app.muted_color).pack(side="left")
     edit_filters = ttk.Button(filter_actions, text="展开编辑…", command=app._edit_excludes)
     edit_filters.pack(side="right")
     app.config_widgets.append(edit_filters)
     app.exclude_text = scrolledtext.ScrolledText(
-        filters, height=5, font=("Monospace", 10), undo=True, padx=8, pady=6,
+        filters, height=5, font=app.mono_font, undo=True, padx=8, pady=6,
     )
     app.exclude_text.pack(fill="both", expand=True)
+    style_editor(app.exclude_text)
     app.exclude_text.bind("<<Modified>>", app._changed_excludes)
     app.config_widgets.append(app.exclude_text)
 

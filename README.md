@@ -1,6 +1,6 @@
 # Rsync GUI Pro
 
-面向 Linux 桌面的 SSH 文件同步工具，使用 Python Tkinter、rsync 和 OpenSSH，无第三方 Python 包依赖。
+面向 Linux 和 macOS 桌面的 SSH 文件同步工具，使用 Python Tkinter、rsync 和 OpenSSH，无第三方 Python 包依赖。
 
 - 一个同步任务可管理本机和多台远程端点，自由选择源端和目标端，支持上传、下载和远程互传。
 - 同步前预览差异，支持搜索、筛选、排序和 CSV 导出。
@@ -53,7 +53,9 @@ bash install_macos.sh
 
 安装后在 Finder 中前往 `~/Applications`（用户目录下的“应用程序”），双击 `Rsync GUI Pro.app`；右击程序坞图标，选择“选项 → 在程序坞中保留”。应用包含源码和图标，启动时使用安装时选定的 Python 和 rsync，无需打开终端；请保留对应依赖。此方式用于本机安装，未包含 Python 运行时，也未进行分发签名和公证。
 
-启动日志位于 `~/Library/Logs/Rsync GUI Pro/launch.log`。更新前先退出应用并移走旧 `.app`，再运行安装脚本。删除 `.app` 即可卸载应用，任务配置和历史日志保留，位置见下文。macOS 完整 GUI 和远程传输仍需实际验证。
+启动日志位于 `~/Library/Logs/Rsync GUI Pro/launch.log`。更新时请先退出应用，再运行同一安装脚本。脚本会自动替换旧版，无需手动移走 `.app`。删除 `.app` 即可卸载应用，任务配置和历史日志保留，位置见下文。
+
+macOS 界面使用 Aqua 原生主题、系统字体和系统文本颜色。标题与任务选择合并为工具栏，“任务操作”菜单提供新建、复制、重命名和删除；源端与目标端的目录分别对齐显示。初始窗口尺寸根据屏幕调整，最小支持 830×630；设置页支持鼠标和触控板滚动，排除规则编辑器支持 `⌘ Return` 应用。已在 macOS 27.2.1 / Tk 9.0.4 下验证控件布局和对话框操作，远程传输仍需实际环境验证。
 
 ## 使用
 
@@ -149,3 +151,11 @@ xvfb-run -a python3 -m unittest -v test_rsync_gui_pro.py
 ```
 
 测试覆盖配置读写、SSH 别名解析与跳板命令构建、路径验证、本地 rsync 传输和 GUI 操作。SSH 传输测试使用本地模拟器，不能替代真实远程 SSH 验证。
+
+在 macOS 图形桌面下运行界面布局回归测试：
+
+```bash
+python3 -m unittest -v test_macos_layout.py
+```
+
+布局测试使用独立的演示任务，覆盖三种窗口尺寸、长目录路径、设置页滚动、任务运行时控件禁用和编辑对话框，不读写已有任务配置。现有 `test_rsync_gui_pro.py` 中部分 GUI 测试仍使用旧端点接口；传输测试需要新版 rsync，macOS 系统自带 rsync 可能不支持所需选项。
