@@ -66,15 +66,21 @@ def build_window(app):
     app.target_combo = ttk.Button(
         directions, textvariable=app.target_choice, command=lambda: choose_targets(app), width=12)
     app.target_combo.grid(row=0, column=4, sticky="ew")
-    ttk.Label(directions, text="目录").grid(row=1, column=0, padx=(0, 6), pady=(6, 0))
-    source_directory = ttk.Entry(directions, textvariable=app.source_dir)
-    source_directory.grid(row=1, column=1, sticky="ew", pady=(6, 0))
-    ttk.Label(directions, text="目录").grid(row=1, column=3, padx=(0, 6), pady=(6, 0))
-    target_directory = ttk.Entry(directions, textvariable=app.target_dir)
-    target_directory.grid(row=1, column=4, sticky="ew", pady=(6, 0))
-    app.target_entry = target_directory
-    app.config_widgets.extend([app.source_combo, app.target_combo, swap_button,
-                               source_directory, target_directory])
+
+    def directory_row(column, variable, *, target):
+        ttk.Label(directions, text="目录").grid(row=1, column=column - 1, padx=(0, 6), pady=(6, 0))
+        row = ttk.Frame(directions)
+        row.grid(row=1, column=column, sticky="ew", pady=(6, 0))
+        entry = ttk.Entry(row, textvariable=variable, width=12)
+        entry.pack(side="left", fill="x", expand=True)
+        browse = ttk.Button(row, text="浏览", command=lambda: app._browse_directory(target=target))
+        browse.pack(side="left", padx=(6, 0))
+        app.config_widgets.extend([entry, browse])
+        return entry, browse
+
+    app.config_widgets.extend([app.source_combo, app.target_combo, swap_button])
+    directory_row(1, app.source_dir, target=False)
+    app.target_entry, app.target_browse = directory_row(4, app.target_dir, target=True)
     app.remote_controls = ttk.Frame(quick)
     for label, value in [("经本机跳转", "bridge"), ("两端直连", "direct")]:
         button = ttk.Radiobutton(app.remote_controls, text=label, variable=app.vars["remote_route"], value=value)

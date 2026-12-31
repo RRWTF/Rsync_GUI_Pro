@@ -2,12 +2,35 @@
 
 from __future__ import annotations
 
+import os
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, simpledialog, ttk
 
+from .remote_browser import RemoteBrowser, browser_connection
 from .ssh import read_ssh_aliases
 from .appearance import wrapping_label
+
+
+def choose_local_directory(parent, title, current):
+    directory = os.path.expanduser(current.strip())
+    initial = directory if os.path.isdir(directory) else None
+    return filedialog.askdirectory(parent=parent, title=title, initialdir=initial)
+
+
+def choose_endpoint_directory(parent, endpoint, password):
+    if endpoint["kind"] == "local":
+        return choose_local_directory(parent, "选择本机同步目录", endpoint["directory"])
+    try:
+        connection = browser_connection(endpoint, password)
+    except ValueError as exc:
+        messagebox.showerror("SSH 连接设置", str(exc), parent=parent)
+        return None
+    previous = parent.grab_current()
+    path = RemoteBrowser(parent, connection, password).result
+    if previous is not None:
+        previous.grab_set()
+    return path
 
 
 class EndpointDialog(simpledialog.Dialog):
@@ -49,7 +72,7 @@ class EndpointDialog(simpledialog.Dialog):
             self.fields[key] = field
             if key == "key_file":
                 ttk.Button(master, text="浏览", command=self._browse_key).grid(row=row, column=2, padx=6)
-            if key == "directory" and not remote:
+            if key == "directory":
                 ttk.Button(master, text="浏览", command=self._browse_directory).grid(row=row, column=2, padx=6)
         self.password = tk.StringVar(value=self.current_password if remote else "")
         if remote:
@@ -90,7 +113,9 @@ class EndpointDialog(simpledialog.Dialog):
             self.vars["key_file"].set(path)
 
     def _browse_directory(self):
-        path = filedialog.askdirectory(parent=self, title="选择本机同步目录")
+        values = {key: var.get().strip() for key, var in self.vars.items()}
+        values["kind"] = self.endpoint["kind"]
+        path = choose_endpoint_directory(self, values, self.password.get())
         if path:
             self.vars["directory"].set(path)
 

@@ -18,7 +18,7 @@ from .appearance import configure_appearance
 from .commands import build_rsync, make_selection_jobs
 from .diff import STATUS_ALL, bytes_label, selected_file_path
 from .layout import build_window, refresh_endpoint_rows
-from .endpoints import EndpointDialog
+from .endpoints import EndpointDialog, choose_endpoint_directory, choose_local_directory
 from .excludes import ExcludeDialog
 from .rule_groups import unique_rules
 from .profiles import (
@@ -145,7 +145,8 @@ class SyncApp(tk.Tk):
 
     def _target_state(self):
         multi = len(self.target_ids) > 1
-        self.swap_button.configure(state="disabled" if self.running or multi else "normal")
+        for button in (self.swap_button, self.target_browse):
+            button.configure(state="disabled" if self.running or multi else "normal")
         self.target_entry.configure(state="disabled" if self.running else "readonly" if multi else "normal")
 
     def _refresh_endpoint_choices(self):
@@ -188,6 +189,15 @@ class SyncApp(tk.Tk):
         self.source_id, self.target_ids = self.target_id, [self.source_id]
         self._refresh_endpoint_choices()
         self._changed_value()
+
+    def _browse_directory(self, *, target):
+        if self.running or (target and len(self.target_ids) != 1):
+            return
+        key = self.target_id if target else self.source_id
+        directory = self.target_dir if target else self.source_dir
+        path = choose_endpoint_directory(self, self.endpoints[key], self.endpoint_passwords.get(key, ""))
+        if path and path != directory.get():
+            directory.set(path)
 
     def _directory_changed(self, *_):
         if self._loading:
@@ -479,7 +489,7 @@ class SyncApp(tk.Tk):
             if keep:
                 local["directory"] = candidate
                 return True
-        directory = filedialog.askdirectory(parent=self, title=f"为“{name}”选择本机目录")
+        directory = choose_local_directory(self, f"为“{name}”选择本机目录", candidate)
         if not directory:
             return False
         local["directory"] = directory
